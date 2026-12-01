@@ -2,10 +2,17 @@ using System.IO.Compression;
 
 namespace ForeverScout.Core;
 
-/// <summary>Installerar/uppdaterar addonen i &lt;spel&gt;\Interface\AddOns\ForeverScout.</summary>
+/// <summary>
+/// Installerar/uppdaterar addonen i &lt;spel&gt;\Interface\AddOns\ForeverScout. 1.0.20: samma kod installerar också den
+/// fristående addonen Forever Marketplace (<see cref="MarketplaceName"/>, se <see cref="MarketplaceInstaller"/>) – med
+/// samma skydd: bara tillåtna filtyper, bara filer under addonens egen mapp i zip:en, byte via .new/.old och
+/// återställning om bytet misslyckas. Bara de två fasta mappnamnen går att installera (SafeFs tillåter inga andra).
+/// </summary>
 public static class AddonInstaller
 {
     public const string AddonName = "ForeverScout";
+    /// <summary>1.0.20: mappen för Forever Marketplace under Interface\AddOns.</summary>
+    public const string MarketplaceName = "ForeverMarketplace";
 
     /// <summary>Filtyper som får finnas i addonen. Inget körbart.</summary>
     private static readonly HashSet<string> AllowedExt = new(StringComparer.OrdinalIgnoreCase)
@@ -13,7 +20,11 @@ public static class AddonInstaller
 
     public sealed record AddonFile(string RelativePath, byte[] Data);
 
-    public static string TargetDir(GameDir dir) => Path.Combine(dir.AddOnsDir, AddonName);
+    /// <summary>Bara våra två addonmappar – allt annat är ett programfel.</summary>
+    private static string Known(string name) =>
+        name is AddonName or MarketplaceName ? name : throw new ArgumentException("unknown addon folder", nameof(name));
+
+    public static string TargetDir(GameDir dir, string name = AddonName) => Path.Combine(dir.AddOnsDir, Known(name));
 
     /// <summary>"## Version: 1.0.0" ur .toc-filen.</summary>
     public static string? TocVersion(string tocText)
@@ -26,11 +37,12 @@ public static class AddonInstaller
         return null;
     }
 
-    public static string? InstalledVersion(GameDir dir)
+    public static string? InstalledVersion(GameDir dir, string name = AddonName)
     {
         try
         {
-            var toc = SafeFs.DirectoryExists(TargetDir(dir)) ? SafeFs.GetFiles(TargetDir(dir), "*.toc").OrderBy(f => f.Length).FirstOrDefault() : null;
+            var target = TargetDir(dir, name);
+            var toc = SafeFs.DirectoryExists(target) ? SafeFs.GetFiles(target, "*.toc").OrderBy(f => f.Length).FirstOrDefault() : null;
             return toc is null ? null : TocVersion(SafeFs.ReadAllText(toc));
         }
         catch (Exception ex) when (ex is SafeFsException or IOException or UnauthorizedAccessException) { return null; }
@@ -80,23 +92,26 @@ public static class AddonInstaller
         files.Count > 0 && (InstalledVersion(dir) is not { } inst || CompareVersions(BundledVersion(files), inst) > 0);
 
     /// <summary>Skriver filerna till en temporär katalog bredvid och byter sedan ut den gamla (atomärt så långt det går).</summary>
-    public static void Install(GameDir dir, IReadOnlyList<AddonFile> files)
+    /// <param name="name">1.0.20: addonmappen – <see cref="AddonName"/> eller <see cref="MarketplaceName"/>.</param>
+    public static void Install(GameDir dir, IReadOnlyList<AddonFile> files, string name = AddonName)
     {
         if (files.Count == 0) throw new ScoutException(ErrorCodes.AddonMissing);
         SafeFs.CreateDirectory(dir.AddOnsDir);
-        var target = TargetDir(dir);
+        var target = TargetDir(dir, name);
         var staging = target + ".new";
         var old = target + ".old";
         SafeFs.DeleteDirectory(staging);
         SafeFs.CreateDirectory(staging);
         var stagingFull = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
+        bool scout = name == AddonName;
         // 1.0.18: kvittot i spelet (Receipt.lua) skrivs av klienten efter varje uppladdning. Den nya addonen kommer med
         // en tom standardfil – ett befintligt kvitto behålls, annars skulle addonen efter en uppdatering säga att inget
         // har skickats. Kvittot läses strikt (bara klientens eget format) och skrivs om från talen, aldrig kopierat.
-        var receipt = AddonReceipt.ReadInstalled(dir);
+        // 1.0.20: bara i ForeverScout – Forever Marketplace har inga filer som klienten skriver.
+        var receipt = scout ? AddonReceipt.ReadInstalled(dir) : null;
         // 1.0.19: en daglig bildlista som klienten skrivit och som är nyare än den som följer med addonen behålls (läst
         // strikt, skriven om från talen – samma princip som kvittot).
-        var ownList = ShotListFile.ReadInstalledOwn(dir);
+        var ownList = scout ? ShotListFile.ReadInstalledOwn(dir) : null;
         foreach (var f in files)
         {
             var rel = f.RelativePath.Replace('/', Path.DirectorySeparatorChar);
@@ -117,20 +132,20 @@ public static class AddonInstaller
         {
             SafeFs.MoveDirectory(staging, target);
             // Den nya addonen ska gå att läsa (rätt .toc) innan den gamla tas bort.
-            if (BundledVersion(files) is { } want && CompareVersions(InstalledVersion(dir), want) != 0) throw new ScoutException(ErrorCodes.AddonInvalid);
+            if (BundledVersion(files) is { } want && CompareVersions(InstalledVersion(dir, name), want) != 0) throw new ScoutException(ErrorCodes.AddonInvalid);
         }
         catch (Exception ex) when (hadOld && ex is IOException or UnauthorizedAccessException or ScoutException)
         {
             // 1.0.19: bytet misslyckades halvvägs (spelet eller en virusskanner höll en fil, disken full) – förr kunde
             // spelaren stå helt utan addon. Nu läggs den gamla tillbaka och felet visas; nästa kontroll försöker igen.
-            Rollback(target, old, staging);
+            Rollback(target, old, staging, scout ? "addon" : "marketplace");
             throw;
         }
         try { SafeFs.DeleteDirectory(old); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>Lägger tillbaka den gamla addonen efter ett misslyckat byte (bästa försök).</summary>
-    private static void Rollback(string target, string old, string staging)
+    private static void Rollback(string target, string old, string staging, string logKind)
     {
         try
         {
@@ -141,22 +156,24 @@ public static class AddonInstaller
                 SafeFs.MoveDirectory(target, staging); // den halvfärdiga nya – städas vid nästa installation
             }
             SafeFs.MoveDirectory(old, target);
-            UploadLog.Append("addon", 0, "", "rollback ok");
+            UploadLog.Append(logKind, 0, "", "rollback ok");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ScoutException)
         {
-            UploadLog.Append("addon", 0, "", "rollback failed " + ex.GetType().Name);
+            UploadLog.Append(logKind, 0, "", "rollback failed " + ex.GetType().Name);
         }
     }
 
     /// <summary>Läser en addon-zip (från servern, redan sha256-kontrollerad). Mappen "ForeverScout/" i zip:en tas bort ur sökvägen.</summary>
-    public static List<AddonFile> FromZip(byte[] zip)
+    /// <param name="name">1.0.20: addonmappen. För <see cref="MarketplaceName"/> tas BARA filer under
+    /// "ForeverMarketplace/" med – allt annat i zip:en (andra mappar, filer i roten) hoppas över.</param>
+    public static List<AddonFile> FromZip(byte[] zip, string name = AddonName)
     {
-        try { return ReadZip(zip); }
+        try { return ReadZip(zip, Known(name)); }
         catch (InvalidDataException ex) { throw new ScoutException(ErrorCodes.AddonInvalid, inner: ex); }
     }
 
-    private static List<AddonFile> ReadZip(byte[] zip)
+    private static List<AddonFile> ReadZip(byte[] zip, string name)
     {
         var list = new List<AddonFile>();
         using var za = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
@@ -165,7 +182,8 @@ public static class AddonInstaller
         {
             if (string.IsNullOrEmpty(e.Name)) continue;
             var rel = e.FullName.Replace('\\', '/');
-            if (rel.StartsWith(AddonName + "/", StringComparison.OrdinalIgnoreCase)) rel = rel[(AddonName.Length + 1)..];
+            if (rel.StartsWith(name + "/", StringComparison.OrdinalIgnoreCase)) rel = rel[(name.Length + 1)..];
+            else if (name != AddonName) continue; // 1.0.20: bara addonens egen mapp
             if (rel.Contains("..") || rel.StartsWith('/')) continue;
             if (!AllowedExt.Contains(Path.GetExtension(rel))) continue;
             total += e.Length;

@@ -11,10 +11,12 @@
 --    only records creatures that no player controls.
 --  * Never a position inside instances. From 1.0.7 only WHICH instance (its map ID) goes with loot, kills and mobs
 --    seen there, so the site can list an instance's mobs and boss loot (instanceMap).
+--  * 1.0.52: the auction house is no longer read (1.0.38-1.0.51 did; it was slow and made the game stutter). Prices
+--    saved by those versions are removed from the file at login.
 local ADDON, ns = ...
 ns = ns or {}
 
-local VERSION = "1.0.32"
+local VERSION = "1.0.52"
 local FORMAT = 1
 local MAX_SPOTS = 50          -- per NPC / object, oldest dropped
 local MAX_LOOT = 2000         -- loot entries, oldest dropped
@@ -31,6 +33,8 @@ local MOB_REPEAT = 120        -- seconds before the same GUID is looked at again
 local MOB_GUIDS = 2000        -- remembered GUIDs before the memory is cleared
 local MOB_INSTANCES = 4       -- 1.0.7: instance map IDs per mob
 local MAX_MAIL = 300          -- mailbox spots, oldest dropped
+local MAX_DEATHS = 200        -- 1.0.34: death → graveyard pairs, oldest dropped
+local MAX_ENTRANCES = 100     -- 1.0.36: instance entrances (outdoor spot → instance map ID), oldest dropped
 local MAIL_RADIUS = 1         -- map-% : a mailbox this close to a saved one (same map) is the same mailbox
 -- 1.0.5
 local MAX_KILLS = 3000        -- kill rows, oldest dropped
@@ -781,6 +785,7 @@ local function questSig(rec)
     tostring(rec.m), tostring(rec.x), tostring(rec.y),
     table.concat(rec.objectives or {}, "|"),
     table.concat(rw.items or {}, ","), table.concat(rw.choice or {}, ","), tostring(rw.money), tostring(rw.xp), tostring(rw.pl),
+    table.concat(rec.got or {}, ","),
   }, "#")
 end
 
@@ -913,6 +918,76 @@ local function onQuestEnd(withRewards)
     if kind == "npc" then rec.ender = { npc = who } elseif kind == "object" then rec.ender = { object = who } end
     if withRewards then rec.rewards = questRewards() end
   end)
+end
+
+-- 1.0.33: items put in the bags when a quest is turned in. Some quests push an item outside the reward list (Cozy
+-- Sleeping Bag when This Must Be The Place is turned in, 2026-11-19) – neither the loot window nor the reward list
+-- shows it. CHAT_MSG_LOOT is only compared with the client's own "You receive item: %s." texts
+-- (LOOT_ITEM_PUSHED_SELF and _MULTIPLE – never other players' lines); only the item id is kept, nothing else from the
+-- message. Pushes from 1 s before to 4 s after QUEST_TURNED_IN are saved on that quest as rec.got (at most 8) – but
+-- never when two quests are turned in within 4 s of each other (the items could belong to either).
+-- Functions in session: the file is near Lua's 200-locals limit.
+session.pushes = {}     -- { t = GetTime(), id = item } of the last pushes (memory only, never saved)
+session.turnIns = {}    -- { id = quest, t = GetTime() } of the last turn-ins (memory only)
+
+function session.pushPatterns()
+  if session.pushPats then return session.pushPats end
+  local pats = {}
+  for _, key in ipairs({ "LOOT_ITEM_PUSHED_SELF_MULTIPLE", "LOOT_ITEM_PUSHED_SELF" }) do
+    local f = _G and str(_G[key])
+    if f then
+      -- format → pattern: %s / %1$s → (.+), %d / %2$d → (%d+), everything else literal
+      local p = f:gsub("%%%d*%$?s", "\1"):gsub("%%%d*%$?d", "\2")
+      p = p:gsub("([%%%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
+      p = p:gsub("\1", "(.+)"):gsub("\2", "(%%d+)")
+      pats[#pats + 1] = "^" .. p .. "$"
+    end
+  end
+  session.pushPats = pats
+  return pats
+end
+
+function session.onLootMsg(msg)
+  msg = str(msg)
+  if not msg then return end
+  for _, pat in ipairs(session.pushPatterns()) do
+    local link = msg:match(pat)
+    local id = link and itemIdFromLink(link)
+    if id then
+      local list = session.pushes
+      list[#list + 1] = { t = num(try(GetTime)) or 0, id = id }
+      while #list > 20 do table.remove(list, 1) end
+      return
+    end
+  end
+end
+
+function session.resolveTurnIn(id, t)
+  for _, o in ipairs(session.turnIns) do
+    if o.id ~= id and abs(o.t - t) <= 4 then return end
+  end
+  local rec = db and db.quests and db.quests[id]
+  if not rec then return end
+  local got, seen = {}, {}
+  for _, p in ipairs(session.pushes) do
+    if p.t >= t - 1 and p.t <= t + 4 and not seen[p.id] and #got < 8 then
+      seen[p.id] = true
+      got[#got + 1] = p.id
+    end
+  end
+  if #got == 0 then return end
+  table.sort(got)
+  questUpdate(id, function(r) r.got = got end)
+end
+
+function session.onTurnIn(questId)
+  local id = num(questId)
+  if not id or id <= 0 then return end
+  local t = num(try(GetTime)) or 0
+  local list = session.turnIns
+  list[#list + 1] = { id = id, t = t }
+  while #list > 10 do table.remove(list, 1) end
+  after(5, function() session.resolveTurnIn(id, t) end)
 end
 
 ---------------------------------------------------------------------------
@@ -1403,11 +1478,14 @@ end
 -- The time is rounded to the day: an area says where a mob lives, not when the player was there.
 -- 1.0.28: vid MAX_MOBS ger den mob plats som ändrades för längst sedan (lägst löpnummer bland dess områden och
 -- platser) – förr sparades inga nya mobs alls när taket var nått. Servern har redan allt som laddats upp.
+-- 1.0.35: en mob som setts i en instans har inga platser (aldrig position i instanser) och räknades därför som äldst
+-- – den slängdes först, innan den laddats upp. Nu räknas också iq (löpnumret när instansen lades till).
 function session.mobEvict()
   local worst, worstQ = nil, nil
   for id, rec in pairs(db.mobs) do
     local q = 0
     if type(rec) == "table" then
+      if type(rec.iq) == "number" then q = rec.iq end
       for _, k in ipairs({ "a", "e" }) do
         if type(rec[k]) == "table" then
           for _, s in ipairs(rec[k]) do
@@ -1489,7 +1567,7 @@ local function noteMob(unit)
     rec.i = type(rec.i) == "table" and rec.i or {}
     local known = false
     for _, v in ipairs(rec.i) do if v == inst then known = true end end
-    if not known and #rec.i < MOB_INSTANCES then rec.i[#rec.i + 1] = inst; newInst = true end
+    if not known and #rec.i < MOB_INSTANCES then rec.i[#rec.i + 1] = inst; newInst = true; rec.iq = nextSeq() end
   end
   -- 1.0.5: no level while drunk (the client then shows other levels).
   local l = not drunk() and num(try(UnitLevel, unit)) or nil
@@ -1606,7 +1684,7 @@ noteLootedMob = function(guid, id, grp)
   local known = false
   for _, v in ipairs(rec.i) do if v == inst then known = true end end
   local newInst = false
-  if not known and #rec.i < MOB_INSTANCES then rec.i[#rec.i + 1] = inst; newInst = true end
+  if not known and #rec.i < MOB_INSTANCES then rec.i[#rec.i + 1] = inst; newInst = true; rec.iq = nextSeq() end
   local l = not drunk() and num(try(UnitLevel, unit)) or nil
   if l and l > 0 then
     if not rec.lmin or rec.lmin < 1 then rec.lmin, rec.lmax = l, l
@@ -1638,6 +1716,71 @@ local function onMailShow()
   db.mail[#db.mail + 1] = { m = m, x = x, y = y, t = now(), q = nextSeq(), id = (kind == "object") and id or nil }
   while #db.mail > MAX_MAIL do table.remove(db.mail, 1) end
   touch("mail", tostring(m))
+end
+
+-- 1.0.34: where you come back when you die. Players die on purpose to respawn at a graveyard closer to where they are
+-- going (guide.wow4ever.se/kartor/genvagar); the site only has a calculated "nearest graveyard" model and needs to
+-- know what the game really does. PLAYER_DEAD: your position (never inside an instance, on a taxi or in a vehicle –
+-- playerPos). PLAYER_ALIVE while you are a ghost = you released your spirit: one second later your position is the
+-- graveyard. Saved as one pair { where you died, where you came back, your faction } – nothing about who killed you
+-- or how. A resurrection where you stand (not a ghost), a death inside an instance and a release that did not move
+-- you save nothing. Equal pairs (same 2 % cell and same graveyard) are saved once.
+function session.onDead()
+  session.deadAt = nil
+  local m, x, y = playerPos()
+  if not m then return end
+  session.deadAt = { m = m, x = x, y = y, at = num(try(GetTime)) or 0 }
+end
+
+function session.onAlive()
+  local d = session.deadAt
+  if not d then return end
+  -- alive again without having been a ghost (resurrected on the spot), or released long after the 6 minute timer
+  if not clean(try(UnitIsGhost, "player")) or (num(try(GetTime)) or 0) - d.at > 420 then session.deadAt = nil; return end
+  after(1, function()
+    if session.deadAt ~= d then return end
+    session.deadAt = nil
+    if not clean(try(UnitIsGhost, "player")) then return end
+    local m, x, y = playerPos()
+    if not m then return end
+    if m == d.m and abs(x - d.x) < 1 and abs(y - d.y) < 1 then return end
+    for _, s in ipairs(db.deaths) do
+      if s.dm == d.m and abs(s.dx - d.x) < 2 and abs(s.dy - d.y) < 2 and s.gm == m and abs(s.gx - x) < 1 and abs(s.gy - y) < 1 then return end
+    end
+    db.deaths[#db.deaths + 1] = { dm = d.m, dx = d.x, dy = d.y, gm = m, gx = x, gy = y, pf = str(try(UnitFactionGroup, "player")), t = now(), q = nextSeq() }
+    while #db.deaths > MAX_DEATHS do table.remove(db.deaths, 1) end
+    touch("death", tostring(m))
+  end)
+end
+
+-- 1.0.36: where an instance is entered. The client has no entrance for Forever's new dungeons (Map.Corpse is 0), so
+-- players cannot find them. LOADING_SCREEN_ENABLED: your position at that moment, only outdoors (playerPos – never
+-- inside an instance, on a taxi or in a vehicle). PLAYER_ENTERING_WORLD within 2 minutes inside a dungeon or raid =
+-- you walked through its portal: saved as { instance, map, x, y } with the day. Battlegrounds and arenas (queued from
+-- anywhere) save nothing; one position per loading screen – no tracking. The same spot for the same instance is
+-- saved once. The site shows an entrance only when two players (or a trusted one) saw the same spot.
+function session.onLoadingStart()
+  session.leftAt = nil
+  if clean(try(IsInInstance)) then return end
+  local m, x, y = playerPos()
+  if not m then return end
+  session.leftAt = { m = m, x = x, y = y, at = num(try(GetTime)) or 0 }
+end
+
+function session.onEnterWorld()
+  local l = session.leftAt
+  session.leftAt = nil
+  if not l or (num(try(GetTime)) or 0) - l.at > 120 then return end
+  local inside, kind = try(IsInInstance)
+  if not clean(inside) or kind == "pvp" or kind == "arena" then return end
+  local inst = instanceMap()
+  if not inst then return end
+  for _, e in ipairs(db.entrances) do
+    if e.im == inst and e.m == l.m and abs(e.x - l.x) < 2 and abs(e.y - l.y) < 2 then return end
+  end
+  db.entrances[#db.entrances + 1] = { im = inst, m = l.m, x = l.x, y = l.y, t = floor(now() / 86400) * 86400, q = nextSeq() }
+  while #db.entrances > MAX_ENTRANCES do table.remove(db.entrances, 1) end
+  touch("entrance", tostring(inst))
 end
 
 -- PLAYER_INTERACTION_MANAGER_FRAME_SHOW(type) (Mainline): the interaction type names are looked up in
@@ -2226,7 +2369,7 @@ local function newInstallId()
   return table.concat(hex)
 end
 
-local TABLES = { "npcs", "trainers", "vendors", "quests", "objects", "loot", "flights", "mobs", "mail", "kills", "bosses", "chars" }
+local TABLES = { "npcs", "trainers", "vendors", "quests", "objects", "loot", "flights", "mobs", "mail", "kills", "bosses", "chars", "deaths", "entrances" }
 
 local function ensureTables(d)
   for _, k in ipairs(TABLES) do
@@ -2247,6 +2390,8 @@ local function initDb()
   if type(db.install) ~= "string" or #db.install < 8 then db.install = newInstallId() end
   db.seq = tonumber(db.seq) or 0
   ensureTables(db)
+  -- 1.0.52: auktionshuset läses inte längre; priserna som 1.0.38–1.0.51 sparade tas bort ur filen.
+  db.ah, db.ahOff, db.ahSaid = nil, nil, nil
   -- 1.0.10: records saved by earlier versions without any position also had no seq (see seqIfNoSpot) – give them one.
   for _, k in ipairs({ "npcs", "objects" }) do
     for _, rec in pairs(db[k]) do
@@ -2946,6 +3091,12 @@ end
     end
     local rec, why = session.shotTarget()
     if not rec then say(why == "hidden" and (L.shot_hidden or L.shot_none) or why == "player" and L.shot_player or L.shot_none); return end
+    -- 1.0.37: ingen bild av en NPC som guiden redan har bild av (listan) eller som spelaren redan har fotat – guiden
+    -- tar ändå bara emot en bild per NPC (ägaren 2026-11-21: dubbletterna blev dubbelarbete i granskningen).
+    if rec.k == "npc" and type(rec.id) == "number" and (shotHave()[rec.id] or mineSet()[rec.id]) then
+      say(string.format(L.shot_have or "The guide already has a picture of %s – no picture taken.", str(rec.n or "?")))
+      return
+    end
     if type(Screenshot) ~= "function" then say(L.shot_failed); return end
     -- 1.0.28: bilden beskärs till skärmens mitt – ett mål vid skärmkanten hamnar inte i den
     if session.shotFromCursor and not session.shotCursorInCrop() then say(L.shot_center or L.shot_failed); return end
@@ -3003,6 +3154,60 @@ function ForeverScout_Shot()
   end
 end
 
+-- 1.0.44: /scout hp – diagnos, sparar ingenting. Skriver vad spelet svarar om liv och mana för det du har markerat
+-- (annars det musen pekar på): ett riktigt tal, "skyddat" (secret value) eller inget alls. Ett skyddat värde rörs
+-- aldrig – det varken skrivs ut eller räknas med.
+function session.hpProbe()
+  local unit = unitFlag(UnitExists, "target") == true and "target" or (unitFlag(UnitExists, "mouseover") == true and "mouseover" or nil)
+  if not unit then say("hp: markera en NPC först / target an NPC first"); return end
+  local function what(fn, ...)
+    if type(fn) ~= "function" then return "saknas" end
+    local ok, v = pcall(fn, ...)
+    if not ok then return "fel" end
+    if v == nil then return "inget" end
+    if issecretvalue then
+      local ok2, secret = pcall(issecretvalue, v)
+      if not ok2 then return "okant" end
+      if secret then return "skyddat" end
+    end
+    return tostring(v)
+  end
+  local inside, kind = try(IsInInstance)
+  say("hp: " .. (str(try(UnitName, unit)) or "?") .. " (" .. unit .. ")  level=" .. what(UnitLevel, unit)
+    .. "  klass=" .. what(UnitClassification, unit))
+  say("hp: instans=" .. (clean(inside) and (str(kind) or "ja") or "nej") .. "  strid=" .. (inCombat() and "ja" or "nej")
+    .. "  secret-skydd=" .. (issecretvalue and "finns" or "finns inte"))
+  say("hp: liv=" .. what(UnitHealth, unit) .. "  maxliv=" .. what(UnitHealthMax, unit))
+  say("hp: krafttyp=" .. what(UnitPowerType, unit) .. "  kraft=" .. what(UnitPower, unit) .. "  maxkraft=" .. what(UnitPowerMax, unit)
+    .. "  maxmana=" .. what(UnitPowerMax, unit, 0))
+  -- 1.0.45: vem är det? I instanser är namnet skyddat (ägarens test 2026-11-23: level=13 men namn "?"), och utan id
+  -- eller namn sparas ingen mob. Här står vad som går att läsa: bara "npc <id>" skrivs ut, aldrig ett helt GUID
+  -- (en spelares GUID är personligt) och aldrig ett skyddat värde.
+  local function idOf(g)
+    if g == "skyddat" or g == "inget" or g == "fel" or g == "saknas" or g == "okant" then return g end
+    local kind, id = parseGuid(g)
+    if kind == "npc" or kind == "object" then return kind .. " " .. tostring(id) end
+    return kind or "annat"
+  end
+  local function readable(v) return (v == "skyddat" or v == "inget" or v == "fel" or v == "saknas" or v == "okant") and v or "ja" end
+  say("hp: id=" .. idOf(what(UnitGUID, unit)) .. "  namn=" .. readable(what(UnitName, unit)) .. "  dod=" .. what(UnitIsDead, unit)
+    .. "  typ=" .. readable(what(UnitCreatureType, unit)))
+  say("hp: finns=" .. what(UnitExists, unit) .. "  spelare=" .. what(UnitIsPlayer, unit) .. "  styrd=" .. what(UnitPlayerControlled, unit)
+    .. "  reaktion=" .. what(UnitReaction, unit, "player"))
+  local tipId, tipName = "saknas", "saknas"
+  if C_TooltipInfo and C_TooltipInfo.GetUnit then
+    local ok, data = pcall(C_TooltipInfo.GetUnit, unit)
+    if not ok then tipId, tipName = "fel", "fel"
+    elseif type(data) ~= "table" then tipId, tipName = "inget", "inget"
+    else
+      tipId = idOf(what(function() return data.guid end))
+      local line = type(data.lines) == "table" and data.lines[1] or nil
+      tipName = readable(what(function() return type(line) == "table" and line.leftText or nil end))
+    end
+  end
+  say("hp: tooltip-id=" .. tipId .. "  tooltip-namn=" .. tipName .. "  sparas-som-mob=" .. (wildNpc(unit) and "ja" or "nej"))
+end
+
 local function onSlash(msg)
   local L = T()
   -- 1.0.15: never silent – before ADDON_LOADED (or if it failed) say so
@@ -3027,6 +3232,11 @@ local function onSlash(msg)
     else
       say(string.format(L.status_char, opt.char and L.on or L.off))
     end
+  elseif cmd == "ah" then
+    -- 1.0.52: läsningen av auktionshuset är borttagen
+    say(L.ah_removed)
+  elseif cmd == "hp" then
+    session.hpProbe()
   elseif cmd == "tipsa" or cmd == "share" then
     share(L, arg, cmd == "tipsa" and "sv" or "en")
   elseif cmd == "bild" or cmd == "shot" then
@@ -3136,12 +3346,20 @@ local handlers = {
   TRADE_SKILL_DATA_SOURCE_CHANGED = function() queueRecipeScan(); queueProfScan("trade") end,
   CRAFT_SHOW = function() queueProfScan("craft") end,
   CRAFT_UPDATE = function() queueProfScan("craft") end,
-  QUEST_TURNED_IN = function() queueQuestRefresh(QUEST_DEBOUNCE) end,
+  QUEST_TURNED_IN = function(questId) queueQuestRefresh(QUEST_DEBOUNCE); session.onTurnIn(questId) end,
+  -- 1.0.33: only the client's own "You receive item" lines, right around a turn-in (session.onLootMsg)
+  CHAT_MSG_LOOT = function(msg) session.onLootMsg(msg) end,
+  -- 1.0.34: where you respawn when you die (session.onDead / session.onAlive)
+  PLAYER_DEAD = function() session.onDead() end,
+  PLAYER_ALIVE = function() session.onAlive() end,
   -- 1.0.19: bag sizes – a bag equipped, swapped or moved between the bank and the bag bar (debounced 2 s).
   BAG_UPDATE = function() session.queueBags() end,
   BAG_CONTAINER_UPDATE = function() session.queueBags() end,
   PLAYERBANKSLOTS_CHANGED = function() session.queueBags() end,
+  -- 1.0.36: instance entrances (session.onLoadingStart / session.onEnterWorld)
+  LOADING_SCREEN_ENABLED = function() session.onLoadingStart() end,
   PLAYER_ENTERING_WORLD = function()
+    session.onEnterWorld()
     session.queueBags(5)
     if session.loginQuests then return end
     session.loginQuests = true
@@ -3168,6 +3386,10 @@ local handlers = {
     end)
   end,
 }
+
+-- Det Waypoint.lua behöver härifrån (filen laddas efter den här; se .toc).
+ns.core = { session = session, try = try, clean = clean, num = num, str = str, now = now, after = after, say = say, T = T,
+  ago = ago, fighting = fighting, db = function() return db end }
 
 local frame = CreateFrame and CreateFrame("Frame") or nil
 

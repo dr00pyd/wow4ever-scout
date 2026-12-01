@@ -375,6 +375,14 @@ internal sealed class MainWindow : Window
         _pill.Background = Look.B(inst != null ? Look.OkSoft : Look.ErrSoft);
         _footAddon.Text = "● " + (inst != null ? TF("pill.addon", inst) : T("pill.noaddon"));
         _footAddon.Foreground = Look.B(inst != null ? Look.Ok : Look.Warn);
+        // 1.0.20: Forever Marketplaces status som verktygstips på addonens status (ingen ny rad i sidfoten).
+        if (dir != null)
+        {
+            var mp = MarketplaceInstaller.InstalledVersion(dir);
+            var tip = mp != null ? TF("pill.marketplace", mp) : T("pill.nomarketplace");
+            ToolTip.SetTip(_footAddon, tip);
+            ToolTip.SetTip(_addonPill, tip);
+        }
         // 1.0.12 (H4): "Allt fungerar" bara när det stämmer – spelkatalog, addon på plats, addonen har sparat, automatisk
         // uppladdning på och inga fel. Annars visas det som faktiskt gäller.
         var st = _app.Settings;

@@ -45,6 +45,8 @@ nu också granskar `client/mac/ForeverScout.Mac`). På macOS gäller:
 | `<spelkatalog>/Interface/AddOns/ForeverScout/**` (+ `.new`/`.old` under bytet) | läsa/skriva |
 | `<spelkatalog>/WTF/Account/*/SavedVariables/ForeverScout.lua` | läsa |
 | `<spelkatalog>/WTF/Account/*/SavedVariables/Auctionator.lua`, `…/Auc-Stat-Simple.lua` | läsa, **bara** när "Dela auktionspriser" är på (av som standard). Filen skickas aldrig, bara föremål, realm/fraktion, dag, lägsta pris och antal (se Windows-README och `docs/SCOUT.md`) |
+| `<spelkatalog>/Interface/AddOns/ForeverMarketplace/**` (+ `.new`/`.old` under bytet) | läsa/skriva (1.0.20: installera och uppdatera Forever Marketplace när inställningen är på – på som standard; aldrig nedgradering, aldrig borttagning) |
+| `<spelkatalog>/WTF/Account/*/SavedVariables/ForeverMarketplace.lua` | läsa (1.0.20), **bara** när "Dela priser och annonser från handelschatten" är på (på som standard). Bara prislistan och – från 1.0.21 – den namnlösa annonsloggen `activity` (köper, säljer, byten, tjänster) läses in – aldrig namn, meddelanden eller fritext (se Windows-README) |
 | `<spelkatalog>/Cache/ADB/*/DBCache.bin` | läsa |
 | `<spelkatalog>/Cache/WDB/*/creaturecache.wdb` | läsa (varelsecachen, 1.0.14 – kan stängas av i Inställningar) |
 | `<spelkatalog>/Screenshots/WoWScrnShot_MMDDYY_HHMMSS.jpg`/`.jpeg`/`.png`/`.tga` | läsa (1.0.17 – bara spelets egna skärmbilder, och av dem bara den som en `/scout bild`-post i addonens fil pekar ut; kan stängas av i Inställningar) |

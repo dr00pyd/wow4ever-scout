@@ -23,6 +23,9 @@ public sealed class SafeFsException(string reason, string path) : ScoutException
 ///   <c>WTF\Account\*\SavedVariables\ForeverScout.lua</c> (läsa),
 ///   <c>WTF\Account\*\SavedVariables\Auctionator.lua</c> och <c>Auc-Stat-Simple.lua</c> (läsa – bara när "Dela
 ///   auktionspriser" är på, <see cref="AuctionFilesAllowed"/>),
+///   1.0.20: <c>Interface\AddOns\ForeverMarketplace\**</c> (läsa/skriva, inkl. .new/.old under bytet) och
+///   <c>WTF\Account\*\SavedVariables\ForeverMarketplace.lua</c> (läsa – bara när "Dela priser från handelschatten" är
+///   på, <see cref="TradeFilesAllowed"/>),
 ///   <c>Cache\ADB\*\DBCache.bin</c> (läsa),
 ///   <c>Cache\WDB\*\creaturecache.wdb</c> (läsa, 1.0.14 – spelets varelsecache; inga andra filer i Cache\WDB),
 ///   <c>Screenshots\WoWScrnShot_MMDDYY_HHMMSS.jpg|.jpeg|.png|.tga</c> (läsa, 1.0.15 – bara spelets egna skärmbilder;
@@ -165,6 +168,20 @@ public static class SafeFs
     {
         get => _auctionFiles;
         set => _auctionFiles = value;
+    }
+
+    private static volatile bool _tradeFiles;
+
+    /// <summary>
+    /// 1.0.20: Forever Marketplaces fil (<c>WTF\Account\*\SavedVariables\ForeverMarketplace.lua</c>) får läsas BARA när
+    /// "Dela priser från handelschatten" är på (på som standard) och guiden inte har stängt av funktionen. Ur filen
+    /// läses bara fältet <c>prices</c> (<see cref="TradePrices"/>) och, från 1.0.21, den namnlösa annonsloggen
+    /// <c>activity</c> (<see cref="TradeActivity"/>).
+    /// </summary>
+    public static bool TradeFilesAllowed
+    {
+        get => _tradeFiles;
+        set => _tradeFiles = value;
     }
 
     private static volatile bool _shotClean;
@@ -330,6 +347,8 @@ public static class SafeFs
                 if (n == 2) return Access.Write;
                 var a = r[2];
                 if (Eq(a, "ForeverScout") || Eq(a, "ForeverScout.new") || Eq(a, "ForeverScout.old")) return Access.Write;
+                // 1.0.20: den fristående addonen Forever Marketplace (installation, uppdatering, versionen i .toc).
+                if (Eq(a, "ForeverMarketplace") || Eq(a, "ForeverMarketplace.new") || Eq(a, "ForeverMarketplace.old")) return Access.Write;
             }
             return null;
         }
@@ -343,6 +362,7 @@ public static class SafeFs
             if (n == 4) return Access.Probe;
             if (n == 5 && Eq(r[4], "ForeverScout.lua")) return Access.Read;
             if (n == 5 && _auctionFiles && AuctionData.Readers.Any(a => Eq(r[4], a.FileName))) return Access.Read; // bara när delningen är på
+            if (n == 5 && _tradeFiles && Eq(r[4], TradePrices.FileName)) return Access.Read; // 1.0.20: bara när delningen är på
             return null;
         }
         if (Eq(r[0], "Cache"))

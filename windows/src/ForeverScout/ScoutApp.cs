@@ -100,7 +100,7 @@ internal sealed class ScoutApp : ApplicationContext
         };
 
         _sync = new SyncCoordinator(
-            () => CurrentDir is { } d ? [.. WowLocator.SavedVariableFiles(d), .. WowLocator.AuctionFiles(d).Select(a => a.Path)] : [],
+            () => CurrentDir is { } d ? [.. WowLocator.SavedVariableFiles(d), .. WowLocator.AuctionFiles(d).Select(a => a.Path), .. WowLocator.TradeFiles(d)] : [],
             async ct =>
             {
                 if (!AutoUploadActive || string.IsNullOrEmpty(Api.Key)) return;
@@ -140,6 +140,7 @@ internal sealed class ScoutApp : ApplicationContext
         RefreshStats(force: true);
         UpdateStatus();
         WatchGame();
+        IntroduceMarketplaceOnce();
         _tick.Start();
         await RefreshMe();
         await CheckUpdates(interactive: false); // signerad addon + spärrlistan (tyst)
@@ -148,6 +149,18 @@ internal sealed class ScoutApp : ApplicationContext
     }
 
     public bool AutoUploadActive => Settings.AutoUpload && !Settings.AutoUploadPaused;
+
+    /// <summary>
+    /// 1.0.20: en gång – rad i lägerjournalen och en bubbla om att Forever Marketplace installeras och att priser från
+    /// handelschatten delas (båda på som standard) och att de stängs av under Inställningar.
+    /// </summary>
+    private void IntroduceMarketplaceOnce()
+    {
+        if (!MarketplaceIntro.Take(Settings)) return;
+        try { Settings.Save(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SafeFsException) { }
+        Log(S("intro.marketplace"), Theme.Gold);
+        _tray.ShowBalloonTip(12000, S("intro.marketplace.title"), S("intro.marketplace"), ToolTipIcon.Info);
+    }
 
     /// <summary>
     /// 1.0.12: autostart var av som standard och nämndes bara i Inställningar – den som startade om datorn laddade inte
@@ -193,6 +206,7 @@ internal sealed class ScoutApp : ApplicationContext
         _gameRoot = null;
         SafeFs.AuctionFilesAllowed = Settings.ShareAuctionPrices; // av som standard: då nekas auktionsaddonernas filer
         SafeFs.ShotCleanAllowed = Settings.CleanUploadedShots;     // 1.0.19: av som standard: då raderas aldrig något
+        SafeFs.TradeFilesAllowed = Settings.TradeOn;               // 1.0.20: på som standard; av = ForeverMarketplace.lua nekas
         _gameDirTriedAt = DateTime.UtcNow;
         try
         {
@@ -511,6 +525,8 @@ internal sealed class ScoutApp : ApplicationContext
         if (report.ShotsUploaded > 0) Log(F("journal.shots", now, report.ShotsUploaded), Theme.Ok);
         if (report.ShotsCleaned > 0) Log(F("journal.line", now, F("shotclean.done", report.ShotsCleaned)), Theme.Muted);
         if (report.AuctionRows > 0) Log(F("journal.auctions", now, report.AuctionRows), Theme.Ok);
+        if (report.TradeRows > 0) Log(F("journal.trade", now, report.TradeRows), Theme.Ok);
+        if (report.TradeActivityRows > 0) Log(F("journal.trade.activity", now, report.TradeActivityRows), Theme.Ok); // 1.0.21
         if (report.NothingToDo && !quietIfNothing) Log(F("journal.nothing", now), Theme.Muted);
         if (report.FilesUploaded > 0 || report.HotfixStored > 0)
             Toast(null, F("done", report.FilesUploaded, report.HotfixStored), onlyIfHidden: true);
@@ -588,8 +604,10 @@ internal sealed class ScoutApp : ApplicationContext
             var release = Settings.AcceptRelease(await Api.VersionAsync(Settings.TrustedKeys, Settings.Beta), Settings.Beta);
             Settings.BlockedAddons = release.BlockedAddons.ToList();
             Features.Apply(Settings, release); // 1.0.19: funktioner som guiden har stängt av (signerat fält "off")
+            SafeFs.TradeFilesAllowed = Settings.TradeOn; // 1.0.20: guiden kan ha stängt av (eller slagit på) handelspriserna
             Settings.Save();
             Announce(release);
+            await UpdateMarketplace(release); // 1.0.20: kastar aldrig – ett fel här stoppar inte addonen eller klienten
             await UpdateAddon(release, interactive, announceBlocked: false, alsoBlocked: null);
             // Efter en versionskontroll: försök igen med filer som servern tidigare avvisade (servern kan ha rättats).
             // Oförändrade, redan uppladdade filer skickas inte (sha256), så detta kostar inget annars.
@@ -735,6 +753,29 @@ internal sealed class ScoutApp : ApplicationContext
         Live?.ShowStatus();
     }
 
+    /// <summary>
+    /// 1.0.20: installerar eller uppdaterar Forever Marketplace enligt <see cref="MarketplaceInstaller"/> (inställningen
+    /// på, aldrig nedgradering, aldrig borttagning). En uppdatering medan en äldre fanns på plats ger påminnelsen om
+    /// /reload, som för ForeverScout. Ett fel stoppar inget annat – nästa versionskontroll försöker igen.
+    /// </summary>
+    private async Task UpdateMarketplace(SignedRelease release)
+    {
+        if (await MarketplaceInstaller.UpdateAsync(Api, CurrentDir, Settings, release) is not { } r) return;
+        var now = When(DateTime.UtcNow);
+        if (r.Error is { } ex) { Log(F("journal.error", now, F("marketplace.failed", Error(ex))), Theme.Warn); return; }
+        if (r.Done == MarketplaceInstaller.Action.Update && ReloadReminder.PendingMarketplace(Settings, DateTime.UtcNow) == r.Version)
+        {
+            Log(F("journal.marketplace.reload", now, r.Version), Theme.Gold);
+            Toast("Forever Scout", F("reload.notice.marketplace", r.Version) + "\n" + S("reload.notice.body"));
+            WatchGame();
+        }
+        else
+        {
+            Log(F("journal.marketplace", now, r.Version), Theme.Ok);
+            Toast("Forever Scout", F("marketplace.installed", r.Version));
+        }
+    }
+
     // ------------------------------------------------------------------ fönster
 
     public void ShowWindow()
@@ -786,11 +827,15 @@ internal sealed class ScoutApp : ApplicationContext
         var oldLang = Settings.Language;
         var oldAuction = Settings.ShareAuctionPrices;
         var oldBeta = Settings.Beta;
-        using var f = new SettingsForm(Settings, pickDir, LinkWithBrowser);
+        var oldTrade = Settings.ShareTradePrices;
+        var oldMarketplace = Settings.InstallMarketplace;
+        using var f = new SettingsForm(Settings, pickDir, LinkWithBrowser, CurrentDir is { } cd ? MarketplaceInstaller.InstalledVersion(cd) : null);
         if (Dialog(f) != DialogResult.OK || _exiting) return;
         if (f.Unlinked || oldLang != Settings.Language) { Restart(); return; }
         ApplyGameDir();
         if (Settings.ShareAuctionPrices && !oldAuction) _sync.Notify(); // nyss påslaget: dela det som redan finns
+        if (Settings.ShareTradePrices && !oldTrade) _sync.Notify();     // 1.0.20: likaså handelspriserna
+        if (Settings.InstallMarketplace && !oldMarketplace) _ = CheckUpdates(interactive: false); // 1.0.20: installera direkt
         InstallBundledAddonIfNeeded();
         RefreshStats(force: true);
         UpdateStatus();

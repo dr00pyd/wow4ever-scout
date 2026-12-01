@@ -57,6 +57,12 @@
     <Compile Include="..\..\windows\tests\ReserveKeyTests.cs" Link="Shared\ReserveKeyTests.cs" />
     <!-- 1.0.19: funktionsflaggor, meddelanden, bildlistan, städningen, inställningarna, addonbytet, LaunchAgent – allt i Core. -->
     <Compile Include="..\..\windows\tests\Release119Tests.cs" Link="Shared\Release119Tests.cs" />
+    <!-- 1.0.20: Forever Marketplace (installation, aldrig nedgradering) och priser från handelschatten – allt i Core. -->
+    <Compile Include="..\..\windows\tests\Release120Tests.cs" Link="Shared\Release120Tests.cs" />
+    <!-- 1.0.21: annonsloggen activity (köper, säljer, byten, tjänster – aldrig namn) i samma anrop som priserna – allt i Core. -->
+    <Compile Include="..\..\windows\tests\Release121Tests.cs" Link="Shared\Release121Tests.cs" />
+    <!-- 1.0.22: annonsloggens vattenmärke med överlapp (vidarebefordrade annonser dateras bakåt) – allt i Core. -->
+    <Compile Include="..\..\windows\tests\Release122Tests.cs" Link="Shared\Release122Tests.cs" />
   </ItemGroup>
 
 </Project>

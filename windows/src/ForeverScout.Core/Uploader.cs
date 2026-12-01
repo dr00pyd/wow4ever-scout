@@ -22,6 +22,10 @@ public sealed class SyncReport
     public int CreatureCount { get; set; }
     /// <summary>Auktionspriser (rader) som servern sparade i den här körningen.</summary>
     public int AuctionRows { get; set; }
+    /// <summary>1.0.20: priser från handelschatten (rader) som servern sparade i den här körningen.</summary>
+    public int TradeRows { get; set; }
+    /// <summary>1.0.21: annonsrader från handelschatten (<see cref="TradeActivity"/>) som servern sparade i den här körningen.</summary>
+    public int TradeActivityRows { get; set; }
     /// <summary>1.0.15: bilder (tagna med /scout bild) som servern tog emot i den här körningen (publicerade eller i granskningskön).</summary>
     public int ShotsUploaded { get; set; }
     /// <summary>1.0.19: skickade bilder som raderades från datorn (<see cref="ShotCleaner"/>, bara när inställningen är på).</summary>
@@ -33,7 +37,7 @@ public sealed class SyncReport
     public bool WillRetry { get; set; }
     /// <summary>Servern (422) eller spärrlistan säger att addonen måste uppdateras.</summary>
     public bool AddonBlocked { get; set; }
-    public bool NothingToDo => FilesUploaded == 0 && HotfixStored == 0 && CreatureCacheStored == 0 && AuctionRows == 0 && ShotsUploaded == 0 && Error is null && !AddonBlocked;
+    public bool NothingToDo => FilesUploaded == 0 && HotfixStored == 0 && CreatureCacheStored == 0 && AuctionRows == 0 && TradeRows == 0 && TradeActivityRows == 0 && ShotsUploaded == 0 && Error is null && !AddonBlocked;
 }
 
 /// <summary>
@@ -96,10 +100,15 @@ public sealed class Uploader(ApiClient api, Settings settings)
                 var key = Privacy.FileKey(file);
                 // 1.0.11: oförändrad fil känns igen med en strömmad hash – hela filen läses bara när den har ändrats.
                 settings.UploadedSha.TryGetValue(key, out var prev);
-                if (!force && prev != null && prev == SafeFs.Sha256Hex(file)) { report.FilesUnchanged++; continue; }
+                if (!force && prev != null && prev == SafeFs.Sha256Hex(file))
+                {
+                    report.FilesUnchanged++;
+                    QueueShotsOfReceivedFile(key, prev, () => ScoutStats.ReadShared(file));
+                    continue;
+                }
                 byte[] bytes = ScoutStats.ReadShared(file);
                 var sha = ApiClient.Sha256Hex(bytes);
-                if (!force && prev == sha) { report.FilesUnchanged++; continue; }
+                if (!force && prev == sha) { report.FilesUnchanged++; QueueShotsOfReceivedFile(key, sha, () => bytes); continue; }
                 var peek = Peek(bytes);
                 if (!peek.Complete)
                 {
@@ -163,7 +172,11 @@ public sealed class Uploader(ApiClient api, Settings settings)
                 }
                 // 1.0.15: bildposterna (/scout bild) ur samma fil läggs i kön först när filen är mottagen – servern godtar
                 // bara en bild vars kod finns i bidragsgivarens uppladdade data.
-                if (settings.ShotsOn && ShotEncoder is not null) Shots.Queue(settings, peek.Shots, addonVersion);
+                if (settings.ShotsOn && ShotEncoder is not null)
+                {
+                    Shots.Queue(settings, peek.Shots, addonVersion);
+                    settings.ShotsQueuedSha[key] = sha;
+                }
                 // 1.0.19: addonen 1.0.30 speglar /scout tips i kontots fil – av i alla skickade filer = ingen bildlista.
                 tipsSeen = tipsSeen is null ? !peek.TipsOff : tipsSeen.Value || !peek.TipsOff;
                 settings.LastUploadUtc = DateTime.UtcNow;
@@ -251,6 +264,10 @@ public sealed class Uploader(ApiClient api, Settings settings)
             if (settings.AuctionsOn && SafeFs.AuctionFilesAllowed)
                 await SyncAuctionsAsync(dir, report, ct);
 
+            // 1.0.20: priser från handelschatten ur Forever Marketplaces fil (på som standard).
+            if (settings.TradeOn && SafeFs.TradeFilesAllowed)
+                await SyncTradeAsync(dir, report, ct);
+
             // Inga nätfel: nollställ backoff-kön (ett avvisat svar är inte ett nätfel och schemalägger inget).
             ClearRetry();
         }
@@ -283,6 +300,23 @@ public sealed class Uploader(ApiClient api, Settings settings)
         }
         finally { _gate.Release(); }
         return report;
+    }
+
+    /// <summary>
+    /// 1.0.20: filen är redan mottagen av servern (UploadedSha), men dess bildposter har inte lagts i kön av den här
+    /// klienten – t.ex. för att en äldre version utan bilder (1.0.14) med samma inställningar skickade den, eller för att
+    /// bilder slogs på efteråt. Då läses filen en gång per innehåll och posterna köas; koder klienten redan känner rörs
+    /// inte (<see cref="Shots.Queue"/>). Förut köades poster bara vid en ny uppladdning, så sådana bilder skickades aldrig.
+    /// </summary>
+    private void QueueShotsOfReceivedFile(string key, string sha, Func<byte[]> read)
+    {
+        if (!settings.ShotsOn || ShotEncoder is null) return;
+        if (settings.ShotsQueuedSha.TryGetValue(key, out var done) && done == sha) return;
+        var peek = Peek(read());
+        if (!peek.Complete || !peek.OnlyOurs) return;
+        Shots.Queue(settings, peek.Shots, peek.Addon);
+        settings.ShotsQueuedSha[key] = sha;
+        settings.Save();
     }
 
     /// <summary>
@@ -428,6 +462,92 @@ public sealed class Uploader(ApiClient api, Settings settings)
             if (rejected) continue; // inte markerad som skickad – nytt försök när filen ändras eller appen startar om
             settings.AuctionSha[key] = sha;
             settings.AuctionDay[key] = rows.Max(r => r.Day).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            settings.Save();
+        }
+    }
+
+    /// <summary>"Nu" för urvalet av handelspriser (null = klockan; tester sätter en fast tid).</summary>
+    public Func<DateTimeOffset>? TradeNow { get; set; }
+
+    /// <summary>
+    /// 1.0.20: "Dela priser från handelschatten": läser ForeverMarketplace.lua (bara om filen ändrats sedan sist), plockar
+    /// BARA ut fältet <c>prices</c> (<see cref="TradePrices.Read"/>) och skickar raderna nyare än vattenmärket. Filen
+    /// själv, namn och meddelanden skickas aldrig – och loggas aldrig. Som auktionspriserna: nätfel och 429 kastas vidare
+    /// (backoff för hela körningen); ett avvisat svar (4xx) markerar inget som skickat.
+    /// 1.0.21: i samma läsning och samma anrop skickas annonsloggen <c>activity</c> (<see cref="TradeActivity"/>), med
+    /// eget vattenmärke – högst <see cref="TradeActivity.ChunkRows"/> annonsrader per anrop. En äldre server som inte
+    /// känner fältet svarar utan <c>activityAccepted</c>: det räknas som 0, och raderna markeras ändå som skickade.
+    /// En oförändrad fil hoppas bara över när BÅDE priserna (<see cref="Settings.TradeSha"/>) och annonsloggen
+    /// (<see cref="Settings.TradeActivitySha"/>) är genomgångna för just det innehållet: en fil som 1.0.20 redan
+    /// hanterat läses alltså en gång till efter uppgraderingen, och då skickas bara annonsraderna – priserna har sitt
+    /// eget vattenmärke och skickas inte om. (Samma sorts lucka som för bilderna, <see cref="Settings.ShotsQueuedSha"/>.)
+    /// </summary>
+    private async Task SyncTradeAsync(GameDir dir, SyncReport report, CancellationToken ct)
+    {
+        var now = (TradeNow?.Invoke() ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
+        string? addon = null;
+        bool addonRead = false;
+        foreach (var file in WowLocator.TradeFiles(dir))
+        {
+            var key = Privacy.FileKey(file);
+            settings.TradeSha.TryGetValue(key, out var prevSha);
+            settings.TradeActivitySha.TryGetValue(key, out var prevActivitySha); // 1.0.21
+            if (prevSha is not null && prevSha == prevActivitySha && prevSha == SafeFs.Sha256Hex(file)) continue;
+            byte[] bytes = ScoutStats.ReadShared(file);
+            var sha = ApiClient.Sha256Hex(bytes);
+            if (prevSha == sha && prevActivitySha == sha) continue;
+            var read = TradePrices.Read(bytes);
+            bytes = []; // filens innehåll behövs inte längre
+            if (!read.Complete) { report.FilesIncomplete++; continue; }
+            var rows = TradePrices.Select(read.Rows, TradePrices.Mark(settings, key), now);
+            var acts = TradeActivity.Select(read.Activity, TradeActivity.Mark(settings, key), now, settings.TradeActivitySent.GetValueOrDefault(key)); // 1.0.21; 1.0.22: överlapp
+            if (rows.Count == 0 && acts.Count == 0)
+            {
+                UploadLog.Append("handel", 0, sha, "nothing-new" + (read.Problem is { } p ? " " + p : "") + (read.ActivityProblem is { } ap ? " " + ap : ""));
+                settings.TradeSha[key] = sha;
+                settings.TradeActivitySha[key] = sha;
+                settings.Save();
+                continue;
+            }
+            if (!addonRead) { addon = TradePrices.AddonVersion(MarketplaceInstaller.InstalledVersion(dir)); addonRead = true; }
+            bool rejected = false;
+            int accepted = 0, activityAccepted = 0;
+            // 1.0.21: priser och annonsrader delar anrop; `rows` är tom i ett anrop som bara bär annonsrader.
+            for (int i = 0, j = 0; (i < rows.Count || j < acts.Count) && !rejected; i += TradePrices.ChunkRows, j += TradeActivity.ChunkRows)
+            {
+                var chunk = i < rows.Count ? rows.GetRange(i, Math.Min(TradePrices.ChunkRows, rows.Count - i)) : [];
+                var activity = j < acts.Count ? acts.GetRange(j, Math.Min(TradeActivity.ChunkRows, acts.Count - j)) : [];
+                var payload = TradePrices.Payload(addon, chunk, activity);
+                var psha = ApiClient.Sha256Hex(payload);
+                try
+                {
+                    var res = await api.UploadTradeAsync(payload, ct);
+                    accepted += res.Accepted;
+                    activityAccepted += res.ActivityAccepted;
+                    UploadLog.Append("handel", payload.Length, psha, $"ok rows={chunk.Count} accepted={res.Accepted} skipped={res.Skipped}"
+                        + (activity.Count > 0 ? $" activity={activity.Count} activityAccepted={res.ActivityAccepted} activitySkipped={res.ActivitySkipped}" : ""));
+                }
+                catch (ApiException ex)
+                {
+                    UploadLog.Append("handel", payload.Length, psha, "error:" + ex.Code + (ex.Status is { } st ? ":" + (int)st : "")
+                        + (ex.ServerDetail is { } det ? " " + det : ""));
+                    if (!ex.Rejected) throw;
+                    report.Error ??= ex;
+                    rejected = true;
+                }
+            }
+            report.TradeRows += accepted;
+            report.TradeActivityRows += activityAccepted;
+            if (rejected) continue; // inte markerad som skickad – nytt försök när filen ändras eller appen startar om
+            settings.TradeSha[key] = sha;
+            settings.TradeActivitySha[key] = sha;
+            if (rows.Count > 0) settings.TradeMark[key] = Math.Max(TradePrices.Mark(settings, key) ?? 0, rows.Max(r => r.T));
+            if (acts.Count > 0)
+            {
+                long mark = Math.Max(TradeActivity.Mark(settings, key) ?? 0, acts.Max(r => r.T));
+                settings.TradeActivityMark[key] = mark;
+                settings.TradeActivitySent[key] = TradeActivity.SentAfter(settings.TradeActivitySent.GetValueOrDefault(key), acts, mark);
+            }
             settings.Save();
         }
     }

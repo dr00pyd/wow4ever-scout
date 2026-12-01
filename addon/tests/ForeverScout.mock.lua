@@ -82,6 +82,12 @@ DEFAULT_CHAT_FRAME = { AddMessage = function() end }
 local ns = {}
 assert(loadfile(DIR .. "Locale.lua"))("ForeverScout", ns)
 assert(loadfile(DIR .. "ForeverScout.lua"))("ForeverScout", ns)
+do   -- 1.0.47: Waypoint.lua har en egen ram i spelet; här får den en egen, så att huvudfilens skript står kvar
+  local real = CreateFrame
+  CreateFrame = function() return { RegisterEvent = function() end, SetScript = function() end } end
+  assert(loadfile(DIR .. "Waypoint.lua"))("ForeverScout", ns)
+  CreateFrame = real
+end   -- 1.0.38 (samma ordning som i .toc)
 local function fire(event, ...) frame.script(frame, event, ...) end
 -- 1.0.10: poster utan position från äldre versioner (inne i instanser) saknade löpnummer
 ForeverScoutDB = { seq = 7, objects = { [999001] = { n = "Old Chest" }, [999003] = { n = "Placed Chest", spots = { { m = 1429, x = 1, y = 1, t = 1, q = 3 } } } },
@@ -360,6 +366,7 @@ check(db.objects[266001].q == chq, "1.0.10: oförändrat objekt får inget nytt 
 -- 1.0.8: spelet döljer mål för addons i instanser – mobben och killen noteras när kroppen lootas
 local pm = db.mobs[250001]
 check(pm and pm.n == "Plunder" and pm.i and pm.i[1] == 3065 and pm.lmin == 30 and (pm.a == nil or #pm.a == 0), "instans: lootad mob sparas med namn, level och instans – ingen plats")
+check(pm and type(pm.iq) == "number" and pm.iq > 0, "1.0.35: instansmobben får ett löpnummer (iq)")
 local pk = db.kills[#db.kills]
 check(pk and pk.id == 250001 and pk.im == 3065 and pk.loot == true and pk.h ~= nil, "instans: lootad kropp räknas som kill")
 local nKills, nMobs = #db.kills, 0
@@ -1181,7 +1188,9 @@ do
   units.target, units.mouseover, units.softinteract = nil, nil, nil
   local errors0 = T.session.errors
   local function last() return said[#said] or "" end
-  local function shoot(cmd) SlashCmdList.FOREVERSCOUT(cmd or "bild") end
+  -- 1.0.37: en NPC som spelaren redan fotat vägras; testerna nedan fotar samma NPC flera gånger, så minnet töms först
+  -- (spärren testas för sig i 1.0.37-blocket längst ner).
+  local function shoot(cmd) db.shotIds = nil; SlashCmdList.FOREVERSCOUT(cmd or "bild") end
 
   check(frame.events.SCREENSHOT_SUCCEEDED and frame.events.SCREENSHOT_FAILED, "1.0.20: SCREENSHOT_SUCCEEDED och SCREENSHOT_FAILED registrerade")
   check(type(db.shots) == "table" and #db.shots == 0, "1.0.20: db.shots finns och är tom")
@@ -1222,7 +1231,7 @@ do
 
   -- /scout shot och tangentbindningen gör samma sak; koderna är olika
   shoot("shot"); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
-  ForeverScout_Shot(); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
+  db.shotIds = nil; ForeverScout_Shot(); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
   check(#db.shots == 3 and shots == 3 and db.shots[2].c ~= db.shots[1].c and db.shots[3].c ~= db.shots[2].c, "1.0.20: /scout shot och tangenten tar också en bild, med egna koder")
 
   -- En andra begäran medan en bild väntar: ingen ny bild
@@ -1693,6 +1702,25 @@ do
     units.mouseover, T.session.shotSeen = nil, nil
     for i = 2, 6 do _G["GameTooltipTextLeft" .. i] = nil end
   end
+  -- 1.0.37: ingen bild av en NPC som guiden redan har bild av (ShotList) eller som spelaren redan fotat
+    local said0 = #said
+    local n0, s0 = #db.shots, shots
+    units.target = { guid = "Creature-0-1-2-3-4242-0000000009", name = "Redan Fotad", level = 10, class = "normal", reaction = 5 }
+    ForeverScoutShotList = { built = "2026-11-21", ids = "4242" }
+    SlashCmdList.FOREVERSCOUT("bild"); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
+    check(#db.shots == n0 and shots == s0 and (said[#said] or ""):find("already has a picture of Redan Fotad", 1, true),
+          "1.0.37: NPC i guidens bildlista – ingen bild, spelaren får veta varför")
+    ForeverScoutShotList = { built = "2026-11-21", ids = "" }
+    units.target = { guid = "Creature-0-1-2-3-4343-0000000010", name = "Ny Npc", level = 10, class = "normal", reaction = 5 }
+    db.shotIds = nil
+    SlashCmdList.FOREVERSCOUT("bild"); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
+    local lastShot = db.shots[#db.shots]
+    check(lastShot and lastShot.id == 4343 and shots == s0 + 1, "1.0.37: en NPC utan bild fotas")
+    SlashCmdList.FOREVERSCOUT("bild"); run(0); fire("SCREENSHOT_SUCCEEDED"); run(2)
+    check(db.shots[#db.shots] == lastShot and shots == s0 + 1 and (said[#said] or ""):find("already has a picture of Ny Npc", 1, true),
+          "1.0.37: samma NPC igen (en serie bilder) – ingen ny bild")
+    check(#said > said0, "1.0.37: meddelanden i chatten")
+    units.target = nil
   check(T.session.errors == errors0, "1.0.20 utan fångade fel (" .. tostring(T.session.lastError) .. ")")
 
   units.target, units.mouseover = nil, nil
@@ -1839,6 +1867,225 @@ do
   local r81 = S.shotTarget()
   check(r81 == nil or r81.id ~= 4445, "1.0.28: 81 tecken nekas")
   units.target = nil
+end
+
+-- 1.0.33: föremål som läggs i väskan vid inlämningen (CHAT_MSG_LOOT, bara spelets egen "You receive item"-text)
+do
+  local S = T.session
+  check(frame.events["CHAT_MSG_LOOT"], "1.0.33: CHAT_MSG_LOOT registrerad")
+  LOOT_ITEM_PUSHED_SELF = "You receive item: %s."
+  LOOT_ITEM_PUSHED_SELF_MULTIPLE = "You receive item: %sx%d."
+  S.pushPats = nil
+  combat, instance = false, nil
+  local timers = {}
+  local oldAfter = C_Timer.After
+  C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+  local function run() local t = timers; timers = {}; for _, fn in ipairs(t) do fn() end end
+  db.quests[79976] = { title = "This Must Be The Place", q = 1, t = 1 }
+  local seq0 = db.seq
+  fire("QUEST_TURNED_IN", 79976, 1950, 800)
+  clock = clock + 1
+  fire("CHAT_MSG_LOOT", "You receive item: |cff0070dd|Hitem:211527::::::::32:::::|h[Cozy Sleeping Bag]|h|r.")
+  fire("CHAT_MSG_LOOT", "You receive item: |cffffffff|Hitem:216619::::::::32:::::|h[Student Fodder]|h|rx5.")
+  fire("CHAT_MSG_LOOT", "Bob receives item: |cffffffff|Hitem:999991::::|h[X]|h|r.")
+  fire("CHAT_MSG_LOOT", "You receive loot: |cffffffff|Hitem:999992::::|h[Y]|h|r.")
+  run()
+  local got = db.quests[79976].got
+  check(got and #got == 2 and got[1] == 211527 and got[2] == 216619, "1.0.33: inlämningens föremål sparas (även x5), inte andras rader eller vanlig loot")
+  check(db.quests[79976].q > seq0, "1.0.33: questen får ny seq när got ändras")
+  -- långt efter inlämningen: inte questens
+  clock = clock + 30
+  db.quests[100] = { title = "A", q = 1, t = 1 }
+  fire("QUEST_TURNED_IN", 100, 0, 0)
+  clock = clock + 10
+  fire("CHAT_MSG_LOOT", "You receive item: |Hitem:5555::|h[Z]|h.")
+  run()
+  check(db.quests[100].got == nil, "1.0.33: ett föremål 10 s efter inlämningen räknas inte")
+  -- två inlämningar inom 4 s: oklart vilken som gav föremålet
+  clock = clock + 30
+  db.quests[101] = { title = "B", q = 1, t = 1 }
+  db.quests[102] = { title = "C", q = 1, t = 1 }
+  fire("QUEST_TURNED_IN", 101, 0, 0)
+  clock = clock + 2
+  fire("QUEST_TURNED_IN", 102, 0, 0)
+  fire("CHAT_MSG_LOOT", "You receive item: |Hitem:6666::|h[W]|h.")
+  run()
+  check(db.quests[101].got == nil and db.quests[102].got == nil, "1.0.33: två inlämningar tätt ihop sparar inget")
+  -- ingen questpost: inget skapas
+  clock = clock + 30
+  fire("QUEST_TURNED_IN", 103, 0, 0)
+  fire("CHAT_MSG_LOOT", "You receive item: |Hitem:7777::|h[V]|h.")
+  run()
+  check(db.quests[103] == nil, "1.0.33: inlämning utan questpost skapar ingen post")
+  C_Timer.After = oldAfter
+end
+
+-- 1.0.34: var man återuppstår när man dör (PLAYER_DEAD → PLAYER_ALIVE som ande)
+do
+  local S = T.session
+  check(frame.events["PLAYER_DEAD"] and frame.events["PLAYER_ALIVE"], "1.0.34: PLAYER_DEAD och PLAYER_ALIVE registrerade")
+  combat, instance = false, nil
+  local ghost = false
+  function UnitIsGhost(u) return u == "player" and ghost end
+  db.deaths = {}
+  local seq0 = db.seq
+  -- dör i Duskwood (1431), släpper anden, hamnar i Westfall (1436)
+  pos = { m = 1431, x = 0.12, y = 0.67 }
+  fire("PLAYER_DEAD")
+  ghost = true
+  pos = { m = 1436, x = 0.52, y = 0.49 }
+  fire("PLAYER_ALIVE")
+  local d = db.deaths[1]
+  check(#db.deaths == 1 and d.dm == 1431 and d.dx == 12 and d.dy == 67 and d.gm == 1436 and d.gx == 52 and d.gy == 49 and d.pf == "Alliance", "1.0.34: dödsplats och kyrkogård sparas som ett par")
+  check(d.q and d.q > seq0, "1.0.34: paret får ett löpnummer")
+  -- samma ställe en gång till: sparas inte igen
+  ghost = false
+  pos = { m = 1431, x = 0.125, y = 0.675 }
+  fire("PLAYER_DEAD")
+  ghost = true
+  pos = { m = 1436, x = 0.52, y = 0.49 }
+  fire("PLAYER_ALIVE")
+  check(#db.deaths == 1, "1.0.34: samma dödsplats och kyrkogård sparas en gång")
+  -- återupplivad på stället (inte ande): inget sparas
+  ghost = false
+  pos = { m = 1431, x = 0.40, y = 0.40 }
+  fire("PLAYER_DEAD")
+  fire("PLAYER_ALIVE")
+  check(#db.deaths == 1 and S.deadAt == nil, "1.0.34: återupplivad på stället sparar inget")
+  -- död i en instans: ingen position, inget sparas
+  instance = 36
+  fire("PLAYER_DEAD")
+  instance = nil
+  ghost = true
+  pos = { m = 1436, x = 0.30, y = 0.71 }
+  fire("PLAYER_ALIVE")
+  check(#db.deaths == 1, "1.0.34: död i en instans sparar inget")
+  -- PLAYER_ALIVE utan föregående död (inloggning): inget
+  fire("PLAYER_ALIVE")
+  check(#db.deaths == 1, "1.0.34: PLAYER_ALIVE utan död gör inget")
+  ghost = false
+  pos = { m = 1429, x = 0.40, y = 0.60 }
+end
+
+-- 1.0.36: instansens ingång – positionen när laddningsskärmen börjar, sparad när man hamnar i en instans
+do
+  check(frame.events["LOADING_SCREEN_ENABLED"] and frame.events["PLAYER_ENTERING_WORLD"], "1.0.36: LOADING_SCREEN_ENABLED registrerad")
+  db.entrances = {}
+  combat, instance = false, nil
+  pos = { m = 1437, x = 0.40, y = 0.55 }
+  fire("LOADING_SCREEN_ENABLED")
+  instance = 2998
+  fire("PLAYER_ENTERING_WORLD")
+  local e = db.entrances[1]
+  check(#db.entrances == 1 and e.im == 2998 and e.m == 1437 and e.x == 40 and e.y == 55 and e.q, "1.0.36: ingången sparas med instans, karta och position")
+  -- samma ingång igen: en gång
+  instance = nil
+  fire("LOADING_SCREEN_ENABLED")
+  instance = 2998
+  fire("PLAYER_ENTERING_WORLD")
+  check(#db.entrances == 1, "1.0.36: samma ingång sparas en gång")
+  -- ut ur instansen (laddningsskärmen inne i instansen): inget
+  fire("LOADING_SCREEN_ENABLED")
+  instance = nil
+  fire("PLAYER_ENTERING_WORLD")
+  check(#db.entrances == 1, "1.0.36: att lämna en instans sparar inget")
+  -- laddningsskärm utomhus till utomhus (flygväg, portal till stad): inget
+  fire("LOADING_SCREEN_ENABLED")
+  pos = { m = 1453, x = 0.60, y = 0.70 }
+  fire("PLAYER_ENTERING_WORLD")
+  check(#db.entrances == 1, "1.0.36: laddning mellan platser utomhus sparar inget")
+  pos = { m = 1429, x = 0.40, y = 0.60 }
+end
+
+-- 1.0.35: vid fullt mobtak slängs inte instansmobbar först (de har ingen plats men har iq)
+do
+  local S = T.session
+  local saved, savedN = db.mobs, S.mobCount
+  db.mobs = {
+    [1] = { n = "Ute", a = { { m = 1429, x = 1, y = 1, q = 5 } } },
+    [2] = { n = "Inne", i = { 36 }, iq = 10 },
+    [3] = { n = "Gammal", a = { { m = 1429, x = 2, y = 2, q = 2 } } },
+  }
+  S.mobCount = 3
+  check(S.mobEvict() and db.mobs[3] == nil and db.mobs[2] ~= nil, "1.0.35: den äldsta mobben med plats slängs, inte instansmobben")
+  check(S.mobEvict() and db.mobs[1] == nil and db.mobs[2] ~= nil, "1.0.35: instansmobben med nyare iq slängs sist")
+  db.mobs, S.mobCount = saved, savedN
+end
+
+---------------------------------------------------------------------------
+-- 1.0.52: auktionshuset läses inte längre (ägaren 2026-11-26: laggar spelet och fungerar inte bra).
+---------------------------------------------------------------------------
+do
+  check(ns.ah == nil, "1.0.52: ingen auktionsmodul laddas")
+  local toc = io.open(DIR .. "ForeverScout.toc"):read("*a")
+  check(not toc:find("Auction.lua", 1, true) and not toc:find("DepthList.lua", 1, true), "1.0.52: .toc laddar varken Auction.lua eller DepthList.lua")
+  local src = io.open(DIR .. "ForeverScout.lua"):read("*a")
+  check(not src:find("BROWSE_RESULTS", 1, true) and not src:find("SEARCH_RESULTS", 1, true) and not src:find("C_AuctionHouse", 1, true),
+    "1.0.52: inga auktionshändelser och inga frågor till auktionshuset i huvudfilen")
+end
+
+-- 1.0.44: /scout hp – diagnos som inte sparar något och aldrig skriver ut ett skyddat värde
+do
+  local said = {}
+  local old = DEFAULT_CHAT_FRAME.AddMessage
+  DEFAULT_CHAT_FRAME.AddMessage = function(_, msg) said[#said + 1] = tostring(msg) end
+  local before = ForeverScoutDB.seq
+  units.target, units.mouseover = nil, nil
+  SlashCmdList.FOREVERSCOUT("hp")
+  check(#said == 1, "1.0.44: /scout hp utan mål ger en rad")
+  units.target = { guid = "Creature-0-1-2-3-4274-0000000008", name = "Fenrus the Devourer", level = 25, hpmax = 4321 }
+  said = {}
+  SlashCmdList.FOREVERSCOUT("hp")
+  local all = table.concat(said, " | ")
+  check(#said == 7 and all:find("maxliv=4321", 1, true) and all:find("id=npc 4274", 1, true) and not all:find("Creature-", 1, true), "1.0.44: /scout hp skriver det riktiga maxlivet (" .. all .. ")")
+  local realSecret = issecretvalue
+  issecretvalue = function() return true end
+  said = {}
+  local ok = pcall(SlashCmdList.FOREVERSCOUT, "hp")
+  issecretvalue = realSecret
+  all = table.concat(said, " | ")
+  check(ok and not all:find("4321", 1, true), "1.0.44: /scout hp skriver aldrig ut ett skyddat värde (" .. all .. ")")
+  check(ForeverScoutDB.seq == before, "1.0.44: /scout hp sparar ingenting")
+  units.target = nil
+  DEFAULT_CHAT_FRAME.AddMessage = old
+end
+
+-- 1.0.47: /way utan TomTom
+do
+  local W = ns.way
+  local z, x, y, n = W.parse("Hillsbrad Foothills 44.4 27.9 Flame of Azel")
+  check(z == "Hillsbrad Foothills" and x == 44.4 and y == 27.9 and n == "Flame of Azel", "1.0.47: /way läser zon, plats och namn")
+  z, x, y, n = W.parse("44,4 27,9")
+  check(z == "" and x == 44.4 and y == 27.9 and n == "", "1.0.47: /way utan zon och med decimalkomma")
+  check(W.parse("Hillsbrad") == nil and W.parse("Zon 144 20") == nil, "1.0.47: /way utan giltig plats avvisas")
+  local oldC, oldMsg, said = C_Map, DEFAULT_CHAT_FRAME.AddMessage, {}
+  DEFAULT_CHAT_FRAME.AddMessage = function(_, m) said[#said + 1] = tostring(m) end
+  local setAt
+  C_Map = {
+    GetMapChildrenInfo = function(root) if root == 947 then return { { mapID = 1424, name = "Hillsbrad Foothills", mapType = 3 }, { mapID = 1416, name = "Alterac Mountains", mapType = 3 } } end return {} end,
+    CanSetUserWaypointOnMap = function() return true end,
+    SetUserWaypoint = function(p) setAt = p end,
+    ClearUserWaypoint = function() setAt = nil end,
+  }
+  UiMapPoint = { CreateFromCoordinates = function(m, px, py) return { m = m, x = px, y = py } end }
+  W.names = nil
+  check(W.set("hillsbrad 44.4 27.9 Flame of Azel") == "native" and setAt and setAt.m == 1424 and math.abs(setAt.x - 0.444) < 1e-9,
+    "1.0.47: /way sätter spelets kartmarkering i rätt zon (början av namnet räcker)")
+  check(#said == 1 and said[1]:find("Hillsbrad Foothills", 1, true) and said[1]:find("Flame of Azel", 1, true), "1.0.47: /way säger vad som sattes")
+  check(W.set("Narnia 10 10") == nil and said[#said]:find("Narnia", 1, true), "1.0.47: okänd zon sägs i chatten")
+  check(W.set("clear") == "clear" and setAt == nil, "1.0.47: /way clear tar bort markeringen")
+  C_Map.CanSetUserWaypointOnMap = function() return false end
+  check(W.set("Hillsbrad Foothills 44.4 27.9") == nil, "1.0.47: utan kartmarkering och utan världskarta sätts inget, och inget fel kastas")
+  SLASH_FOREVERSCOUTWAY1, SLASH_FOREVERSCOUTWAY2 = nil, nil
+  W.register()
+  check(SLASH_FOREVERSCOUTWAY1 == "/scoutway" and SLASH_FOREVERSCOUTWAY2 == "/way", "1.0.47: /way tas när ingen annan har det")
+  SLASH_FOREVERSCOUTWAY2 = nil
+  SLASH_TOMTOM_WAY1 = "/way"
+  W.register()
+  check(SLASH_FOREVERSCOUTWAY2 == nil and SLASH_FOREVERSCOUTWAY1 == "/scoutway", "1.0.47: med TomTom rörs /way inte")
+  SLASH_TOMTOM_WAY1 = nil
+  C_Map, UiMapPoint, W.names = oldC, nil, nil
+  DEFAULT_CHAT_FRAME.AddMessage = oldMsg
 end
 
 print(string.format("ForeverScout mock: %d ok, %d fel", passes, fails))

@@ -64,6 +64,8 @@ public sealed class LuaParser
 
     private readonly bool _bytes;
     private readonly bool _raw;
+    /// <summary>1.0.20: kasseringsläget (<see cref="ParseField"/>) – värden läses och kontrolleras men behålls inte.</summary>
+    private bool _discard;
 
     private LuaParser(string source, bool bytes = false, bool raw = false) { _s = source; _bytes = bytes; _raw = raw; }
 
@@ -116,6 +118,195 @@ public sealed class LuaParser
             if (p.Peek() == ';') { p._p++; p.SkipWs(); }
         }
         return result;
+    }
+
+    /// <summary>
+    /// 1.0.20: läser BARA fältet <paramref name="field"/> i globalen <paramref name="global"/> ur en SavedVariables-fil
+    /// (strängarna avkodas som UTF-8, som i <see cref="ParseGlobals(byte[])"/>). Hela filen kontrolleras syntaktiskt – en
+    /// halvskriven fil ger <see cref="LuaParseException"/> – men inget annat behålls: övriga globaler och övriga fält i
+    /// globalen läses i kasseringsläge, där inga strängar byggs och inga tabeller fylls. Används för Forever Marketplaces
+    /// fil (<see cref="TradePrices"/>), vars övriga fält innehåller spelarnamn, GUID:er och chattmeddelanden.
+    /// </summary>
+    /// <returns>Fältets värde (long/double/string/bool/LuaTable), eller null om globalen eller fältet saknas.</returns>
+    public static object? ParseField(byte[] bytes, string global, string field) =>
+        ParseFields(bytes, global, new Dictionary<string, IReadOnlySet<string>?>(StringComparer.Ordinal) { [field] = null }).GetValueOrDefault(field);
+
+    /// <summary>
+    /// 1.0.21: som <see cref="ParseField"/>, men flera fält i ETT pass över filen. Värdet per fält i
+    /// <paramref name="fields"/> styr hur fältet läses:
+    /// <list type="bullet">
+    /// <item><c>null</c>: hela fältets värde läses in (som <see cref="ParseField"/>).</item>
+    /// <item>en nyckelmängd: fältet läses som en lista av rader (tabeller) där BARA de nycklarna behålls, och bara med
+    /// enkla värden (tal, sträng, boolean). Radernas övriga nycklar, nästlade tabeller och allt i listan som inte är en
+    /// tabell läses i kasseringsläge – de finns aldrig i minnet som data. Raderna numreras 1..n i filens ordning. Är
+    /// fältet inte en tabell blir värdet <c>false</c> (inget av innehållet behålls).</item>
+    /// </list>
+    /// Allt annat i filen – övriga globaler och övriga fält i globalen – kasseras som förut.
+    /// </summary>
+    /// <returns>De fält som fanns (saknade fält finns inte med).</returns>
+    public static Dictionary<string, object?> ParseFields(byte[] bytes, string global, IReadOnlyDictionary<string, IReadOnlySet<string>?> fields)
+    {
+        int start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+        var p = new LuaParser(Encoding.Latin1.GetString(bytes, start, bytes.Length - start), bytes: true);
+        var found = new Dictionary<string, object?>(StringComparer.Ordinal);
+        p.SkipWs();
+        if (p.Peek() == '﻿') { p._p++; p.SkipWs(); }
+        while (!p.Eof)
+        {
+            var name = p.ReadName() ?? throw p.Error("expected-global-name");
+            p.SkipWs();
+            p.Expect('=');
+            p.SkipWs();
+            if (name == global && p.Peek() == '{') { found.Clear(); p.ParseOnlyFields(fields, found); }
+            else
+            {
+                if (name == global) found.Clear(); // globalen är inte en tabell (eller tilldelas om): inget fält
+                p.Discard();
+            }
+            p.SkipWs();
+            if (p.Peek() == ';') { p._p++; p.SkipWs(); }
+        }
+        return found;
+    }
+
+    /// <summary>Läser ett värde utan att behålla något av det (kasseringsläget).</summary>
+    private void Discard()
+    {
+        bool was = _discard;
+        _discard = true;
+        try { ParseValue(0); }
+        finally { _discard = was; }
+    }
+
+    /// <summary>1.0.21: läser ett värde på nivån <paramref name="depth"/> utan att behålla något av det. True om det inte var nil.</summary>
+    private bool DiscardValue(int depth)
+    {
+        bool was = _discard;
+        _discard = true;
+        try { return ParseValue(depth) is not null; }
+        finally { _discard = was; }
+    }
+
+    /// <summary>
+    /// 1.0.21: läser en eventuell nyckel (<c>[uttryck] =</c> eller <c>namn =</c>) framför ett tabellelement. Null = ett
+    /// positionellt element (positionen står kvar på värdet). Med <paramref name="keep"/> falskt läses nyckeln i
+    /// kasseringsläge (en sträng blir då tom) – bara ATT det fanns en nyckel är känt.
+    /// </summary>
+    private object? ReadElementKey(int depth, bool keep)
+    {
+        SkipWs();
+        if (Peek() == '[' && Peek(1) != '[' && Peek(1) != '=')
+        {
+            _p++;
+            object? key;
+            bool was = _discard;
+            _discard = !keep || was;
+            try { key = ParseValue(depth) ?? throw Error("nil-key"); }
+            finally { _discard = was; }
+            Expect(']');
+            Expect('=');
+            return key;
+        }
+        int save = _p, saveLine = _line;
+        var name = ReadName();
+        SkipWs();
+        if (name != null && name is not ("true" or "false" or "nil") && Peek() == '=' && Peek(1) != '=') { _p++; return name; }
+        _p = save; _line = saveLine;
+        return null;
+    }
+
+    /// <summary>Efter ett tabellelement: true = fler element följer, false = tabellen är slut.</summary>
+    private bool NextElement()
+    {
+        SkipWs();
+        char sep = Peek();
+        if (sep == ',' || sep == ';') { _p++; return true; }
+        if (sep == '}') { _p++; return false; }
+        throw Error("expected-separator");
+    }
+
+    /// <summary>
+    /// 1.0.21: en lista av rader (nivå 2 i globalen) där bara nycklarna i <paramref name="allowed"/> behålls – se
+    /// <see cref="ParseFields"/>. Listans egna nycklar (om den har några) kasseras: raderna numreras i filens ordning.
+    /// </summary>
+    private object? ParseRowList(IReadOnlySet<string> allowed)
+    {
+        SkipWs();
+        if (Peek() != '{') return DiscardValue(1) ? false : null; // inte en lista: inget av innehållet behålls
+        _p++;
+        var list = new LuaTable();
+        long n = 1;
+        while (true)
+        {
+            SkipWs();
+            if (Peek() == '}') { _p++; return list; }
+            ReadElementKey(2, keep: false);
+            SkipWs();
+            if (Peek() == '{' && !_discard) list[n++] = ParseRow(allowed);
+            else DiscardValue(2);
+            if (!NextElement()) return list;
+        }
+    }
+
+    /// <summary>1.0.21: en rad (nivå 3): bara tillåtna nycklar med enkla värden behålls, resten läses i kasseringsläge.</summary>
+    private LuaTable ParseRow(IReadOnlySet<string> allowed)
+    {
+        Expect('{');
+        var row = new LuaTable();
+        while (true)
+        {
+            SkipWs();
+            if (Peek() == '}') { _p++; return row; }
+            // Nyckeln behövs för jämförelsen – den behålls bara om den är tillåten.
+            var key = ReadElementKey(3, keep: true);
+            SkipWs();
+            if (key is string k && allowed.Contains(k) && Peek() != '{')
+            {
+                var v = ParseValue(3);
+                if (v is not null) row[k] = v;
+            }
+            else DiscardValue(3);
+            if (!NextElement()) return row;
+        }
+    }
+
+    /// <summary>
+    /// Globalens tabell (nivå 1): bara fälten i <paramref name="fields"/> läses in (till <paramref name="found"/>),
+    /// allt annat kasseras.
+    /// </summary>
+    private void ParseOnlyFields(IReadOnlyDictionary<string, IReadOnlySet<string>?> fields, Dictionary<string, object?> found)
+    {
+        Expect('{');
+        while (true)
+        {
+            SkipWs();
+            if (Peek() == '}') { _p++; return; }
+            object? key;
+            if (Peek() == '[' && Peek(1) != '[' && Peek(1) != '=')
+            {
+                _p++;
+                // Nyckeln på nivå 1 (t.ex. ["prices"]) behövs för jämförelsen – den behålls inte.
+                key = ParseValue(1) ?? throw Error("nil-key");
+                Expect(']');
+                Expect('=');
+            }
+            else
+            {
+                int save = _p, saveLine = _line;
+                var name = ReadName();
+                SkipWs();
+                if (name != null && name is not ("true" or "false" or "nil") && Peek() == '=' && Peek(1) != '=') { _p++; key = name; }
+                else { _p = save; _line = saveLine; key = null; } // positionellt element: aldrig det sökta fältet
+            }
+            if (key is string k && fields.TryGetValue(k, out var rowKeys))
+            {
+                // 1.0.21: en nyckelmängd = radlista där bara de nycklarna behålls (ParseRowList).
+                var value = rowKeys is null ? ParseValue(1) : ParseRowList(rowKeys);
+                if (value is not null) found[k] = value;
+            }
+            else DiscardValue(1);
+            if (!NextElement()) return;
+        }
     }
 
     /// <summary>Parsar ett enskilt värde (t.ex. "{ a = 1 }").</summary>
@@ -238,7 +429,7 @@ public sealed class LuaParser
                     value = ParseValue(depth);
                 }
             }
-            if (value is not null)
+            if (value is not null && !_discard)
             {
                 t[key] = value;
                 if (depth == 1) t.SourceLength[NormalizeKey(key)] = _p - fieldStart;
@@ -287,34 +478,34 @@ public sealed class LuaParser
     private string ReadQuoted()
     {
         char q = _s[_p++];
-        var sb = new StringBuilder();
+        var sb = _discard ? null : new StringBuilder(); // 1.0.20: kasseringsläget bygger ingen sträng
         while (true)
         {
             if (Eof) throw Error("unterminated-string");
             char c = _s[_p++];
-            if (c == q) return Finish(sb.ToString());
+            if (c == q) return sb is null ? "" : Finish(sb.ToString());
             if (c == '\n') throw Error("newline-in-string");
-            if (c != '\\') { sb.Append(c); continue; }
+            if (c != '\\') { sb?.Append(c); continue; }
             if (Eof) throw Error("unterminated-string");
             char e = _s[_p++];
             switch (e)
             {
-                case 'n': sb.Append('\n'); break;
-                case 't': sb.Append('\t'); break;
-                case 'r': sb.Append('\r'); break;
-                case 'a': sb.Append('\a'); break;
-                case 'b': sb.Append('\b'); break;
-                case 'f': sb.Append('\f'); break;
-                case 'v': sb.Append('\v'); break;
-                case '\\': sb.Append('\\'); break;
-                case '"': sb.Append('"'); break;
-                case '\'': sb.Append('\''); break;
-                case '\n': sb.Append('\n'); _line++; break;
-                case '\r': sb.Append('\n'); if (Peek() == '\n') _p++; _line++; break;
+                case 'n': sb?.Append('\n'); break;
+                case 't': sb?.Append('\t'); break;
+                case 'r': sb?.Append('\r'); break;
+                case 'a': sb?.Append('\a'); break;
+                case 'b': sb?.Append('\b'); break;
+                case 'f': sb?.Append('\f'); break;
+                case 'v': sb?.Append('\v'); break;
+                case '\\': sb?.Append('\\'); break;
+                case '"': sb?.Append('"'); break;
+                case '\'': sb?.Append('\''); break;
+                case '\n': sb?.Append('\n'); _line++; break;
+                case '\r': sb?.Append('\n'); if (Peek() == '\n') _p++; _line++; break;
                 case 'x':
                 {
                     if (!char.IsAsciiHexDigit(Peek()) || !char.IsAsciiHexDigit(Peek(1))) throw Error("bad-x-escape");
-                    sb.Append((char)Convert.ToInt32(_s.Substring(_p, 2), 16));
+                    sb?.Append((char)Convert.ToInt32(_s.Substring(_p, 2), 16));
                     _p += 2;
                     break;
                 }
@@ -334,7 +525,7 @@ public sealed class LuaParser
                         throw Error("bad-u-escape");
                     var ch = char.ConvertFromUtf32(cp);
                     // Bytläge: strängen är UTF-8-byte som Latin-1-tecken och avkodas i Finish – lägg in UTF-8-byte.
-                    sb.Append(_bytes ? Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(ch)) : ch);
+                    sb?.Append(_bytes ? Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(ch)) : ch);
                     _p = end + 1;
                     break;
                 }
@@ -344,7 +535,7 @@ public sealed class LuaParser
                         int v = e - '0', n = 1;
                         while (n < 3 && char.IsAsciiDigit(Peek())) { v = v * 10 + (_s[_p++] - '0'); n++; }
                         if (v > 255) throw Error("bad-decimal-escape");
-                        sb.Append((char)v);
+                        sb?.Append((char)v);
                     }
                     else throw Error("bad-escape");
                     break;
@@ -369,8 +560,8 @@ public sealed class LuaParser
         var close = "]" + new string('=', level) + "]";
         int end = _s.IndexOf(close, _p, StringComparison.Ordinal);
         if (end < 0) throw Error("unterminated-long-bracket");
-        var text = _s[_p..end];
-        foreach (var ch in text) if (ch == '\n') _line++;
+        var text = _discard ? "" : _s[_p..end];
+        foreach (var ch in _s.AsSpan(_p, end - _p)) if (ch == '\n') _line++;
         _p = end + close.Length;
         return text;
     }

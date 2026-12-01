@@ -37,7 +37,7 @@ public class Release118MacTests
         Assert.Contains("if (mac.Issued != null) Settings.AcceptRelease(mac, Settings.Beta);", app);
         Assert.Contains("lin = await Api.LinuxVersionAsync(Settings.TrustedKeys, Settings.Beta);", app);
         Assert.Contains("if (lin.Issued != null) Settings.AcceptRelease(lin, Settings.Beta);", app);
-        Assert.Contains("if (Settings.Beta != oldBeta) _ = CheckUpdates(interactive: false);", app); // bytt kanal: hämta direkt
+        Assert.Contains("if (Settings.Beta != oldBeta || (Settings.InstallMarketplace && !oldMarketplace)) _ = CheckUpdates(interactive: false);", app); // bytt kanal (1.0.20: eller Marketplace påslaget): hämta direkt
         Assert.True(Strings.Has("set.beta") && Strings.Has("set.beta.hint"));
     }
 

@@ -20,8 +20,12 @@ public static class Features
     public const string Auctions = "auctions";
     public const string Hotfix = "hotfix";
     public const string Creatures = "creatures";
+    /// <summary>1.0.20: installation och uppdatering av Forever Marketplace (<see cref="MarketplaceInstaller"/>).</summary>
+    public const string Marketplace = "marketplace";
+    /// <summary>1.0.20: priser från handelschatten ur Forever Marketplaces fil (<see cref="TradePrices"/>).</summary>
+    public const string Trade = "trade";
 
-    public static readonly IReadOnlySet<string> Known = new HashSet<string>(StringComparer.Ordinal) { ShotList, ShotClean, Shots, Auctions, Hotfix, Creatures };
+    public static readonly IReadOnlySet<string> Known = new HashSet<string>(StringComparer.Ordinal) { ShotList, ShotClean, Shots, Auctions, Hotfix, Creatures, Marketplace, Trade };
 
     /// <summary>Är funktionen på (inte avstängd i den senaste godtagna versionsinfon)?</summary>
     public static bool On(Settings s, string name) => !s.FeaturesOff.Contains(name, StringComparer.Ordinal);

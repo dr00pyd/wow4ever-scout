@@ -159,6 +159,26 @@ public static class WowLocator
         return list;
     }
 
+    /// <summary>
+    /// 1.0.20: Forever Marketplaces fil (ForeverMarketplace.lua) under WTF\Account\*\SavedVariables – tom lista om "Dela
+    /// priser från handelschatten" är av (då nekar SafeFs filen ändå). Kontonamnet i sökvägen visas/skickas aldrig.
+    /// </summary>
+    public static List<string> TradeFiles(GameDir dir)
+    {
+        var list = new List<string>();
+        if (!SafeFs.TradeFilesAllowed) return list;
+        try
+        {
+            foreach (var acc in SafeFs.GetDirectories(dir.AccountDir))
+            {
+                var f = System.IO.Path.Combine(acc, "SavedVariables", TradePrices.FileName);
+                if (SafeFs.FileExists(f)) list.Add(f);
+            }
+        }
+        catch (SafeFsException) { }
+        return list;
+    }
+
     /// <summary>Alla Cache\ADB\&lt;locale&gt;\DBCache.bin.</summary>
     public static List<string> HotfixFiles(GameDir dir)
     {

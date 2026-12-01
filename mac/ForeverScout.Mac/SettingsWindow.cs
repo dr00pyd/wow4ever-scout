@@ -23,6 +23,13 @@ internal sealed class SettingsWindow : Window
     private readonly CheckBox _shotClean = Check(T("set.shotclean")); // 1.0.19: skickade bilder tas bort (av som standard)
     private readonly CheckBox _dock = Check(T("set.dock")); // 1.0.19: macOS – ikon i Dock (på som standard)
     private readonly CheckBox _auction = Check(T("set.auction"));
+    private readonly CheckBox _marketplace = Check(T("set.marketplace")); // 1.0.20: på som standard
+    // 1.0.20: på som standard. Lång text – radbryts i stället för att göra fönstret bredare.
+    private readonly CheckBox _trade = new()
+    {
+        Content = new TextBlock { Text = T("set.trade"), TextWrapping = TextWrapping.Wrap, MaxWidth = 540 },
+        Foreground = Look.B(Look.Text), FontSize = 14,
+    };
     private readonly CheckBox _beta = Check(T("set.beta"));
     private readonly CheckBox _askClose = Check(T("set.askclose"));
     private readonly TextBlock _error = Look.Label("", 13, Look.Err);
@@ -32,7 +39,8 @@ internal sealed class SettingsWindow : Window
     public bool Unlinked { get; private set; }
 
     /// <param name="linkWithBrowser">"Logga in med webbläsaren" (ScoutController.LinkWithBrowser); null = ingen sådan knapp.</param>
-    public SettingsWindow(Settings settings, bool pickDir, Func<Window, Task<Contributor?>>? linkWithBrowser = null)
+    /// <param name="marketplaceVersion">1.0.20: installerad Forever Marketplace (null = saknas eller ingen spelkatalog).</param>
+    public SettingsWindow(Settings settings, bool pickDir, Func<Window, Task<Contributor?>>? linkWithBrowser = null, string? marketplaceVersion = null)
     {
         _settings = settings;
         Look.StyleWindow(this, T("set.title"), 640, null);
@@ -85,6 +93,17 @@ internal sealed class SettingsWindow : Window
         auctionHint.MaxWidth = 520;
         auctionHint.Margin = new Thickness(28, 0, 0, 4);
         flow.Children.Add(auctionHint);
+        // 1.0.20: Forever Marketplace och priser från handelschatten
+        flow.Children.Add(_marketplace);
+        var marketplaceHint = Look.Label(T("set.marketplace.hint") + " " + (marketplaceVersion is { } mv ? TF("set.marketplace.installed", mv) : T("set.marketplace.none")), 12, Look.Muted);
+        marketplaceHint.MaxWidth = 520;
+        marketplaceHint.Margin = new Thickness(28, 0, 0, 4);
+        flow.Children.Add(marketplaceHint);
+        flow.Children.Add(_trade);
+        var tradeHint = Look.Label(T("set.trade.hint"), 12, Look.Muted);
+        tradeHint.MaxWidth = 520;
+        tradeHint.Margin = new Thickness(28, 0, 0, 4);
+        flow.Children.Add(tradeHint);
         flow.Children.Add(_autostart);
         if (OperatingSystem.IsMacOS())
         {
@@ -159,6 +178,8 @@ internal sealed class SettingsWindow : Window
         _shotClean.IsChecked = settings.CleanUploadedShots;
         _dock.IsChecked = settings.ShowInDock;
         _auction.IsChecked = settings.ShareAuctionPrices;
+        _marketplace.IsChecked = settings.InstallMarketplace;
+        _trade.IsChecked = settings.ShareTradePrices;
         _beta.IsChecked = settings.Beta;
         _askClose.IsChecked = !settings.DontAskOnClose;
         FillDirs(WowLocator.Locate());
@@ -202,6 +223,8 @@ internal sealed class SettingsWindow : Window
         _settings.CleanUploadedShots = _shotClean.IsChecked == true;
         if (OperatingSystem.IsMacOS()) _settings.ShowInDock = _dock.IsChecked == true;
         _settings.ShareAuctionPrices = _auction.IsChecked == true;
+        _settings.InstallMarketplace = _marketplace.IsChecked == true;
+        _settings.ShareTradePrices = _trade.IsChecked == true;
         _settings.Beta = _beta.IsChecked == true;
         _settings.DontAskOnClose = _askClose.IsChecked != true;
         try { if ((_autostart.IsChecked == true) != SafeFs.AutostartEnabled) SafeFs.SetAutostart(_autostart.IsChecked == true); }

@@ -379,6 +379,46 @@ public sealed class ShotTests : IDisposable
     }
 
     [Fact]
+    public async Task PostsInAFileAnotherClientAlreadySentAreStillSent()
+    {
+        // 2026-11-29: en äldre klient utan bilder (1.0.14) med samma inställningar skickade filen. Den här klienten såg
+        // filen som oförändrad och köade aldrig bildposterna – 86 bilder blev liggande tills spelet sparade igen.
+        var (dir, _, match, sv) = Game();
+        var (up, srv, set, enc, _) = NewUploader();
+        set.UploadedSha[Privacy.FileKey(sv)] = ApiClient.Sha256Hex(File.ReadAllBytes(sv));
+        var report = await up.SyncAsync(dir, force: false);
+        Assert.Null(report.Error);
+        Assert.Equal(0, report.FilesUploaded);
+        Assert.Equal(1, report.ShotsUploaded);
+        Assert.Equal(["/api/bidrag/bild"], srv.Calls.Select(c => c.Path)); // filen skickas inte igen, bara bilden
+        Assert.Equal(("published", Path.GetFileName(match)), (set.Shots["abcd1234"].Status, set.Shots["abcd1234"].File));
+
+        // Samma innehåll igen: filen läses inte om för bilder, inget skickas.
+        srv.Calls.Clear(); enc.Seen.Clear();
+        report = await up.SyncAsync(dir, force: false);
+        Assert.Empty(srv.Calls);
+        Assert.Empty(enc.Seen);
+        Assert.True(report.NothingToDo);
+        Assert.Equal(set.UploadedSha[Privacy.FileKey(sv)], Settings.Load().ShotsQueuedSha[Privacy.FileKey(sv)]);
+    }
+
+    [Fact]
+    public async Task PostsOfASentFileAreQueuedWhenPicturesAreTurnedOnLater()
+    {
+        var (dir, _, _, _) = Game();
+        var (up, srv, set, _, _) = NewUploader(on: false);
+        await up.SyncAsync(dir, force: false);
+        Assert.Empty(srv.Shots());
+        Assert.Empty(set.Shots);
+
+        set.UploadShots = true;
+        srv.Calls.Clear();
+        var report = await up.SyncAsync(dir, force: false);
+        Assert.Null(report.Error);
+        Assert.Equal(["/api/bidrag/bild"], srv.Calls.Select(c => c.Path));
+    }
+
+    [Fact]
     public async Task ASecondPostCannotTakeAFileThatAnEarlierPostUsed()
     {
         var (dir, _, _, sv) = Game();

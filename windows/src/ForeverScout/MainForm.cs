@@ -53,6 +53,8 @@ internal sealed class MainForm : Form
     private TableLayoutPanel _stats = null!;
     // sidfot
     private readonly Label _footAddon = FootLabel();
+    /// <summary>1.0.20: Forever Marketplaces status visas som verktygstips på addonens status (ingen ny rad i sidfoten).</summary>
+    private readonly ToolTip _addonTip = new();
     private readonly Label _footUpload = FootLabel();
     private readonly Label _footNext = FootLabel();
 
@@ -501,6 +503,13 @@ internal sealed class MainForm : Form
         _addonPill.Set(inst != null ? F("pill.addon", inst) : dir is null ? S("game.none") : S("pill.noaddon"), inst != null ? Theme.Ok : Theme.Err);
         _footAddon.Text = "● " + (inst != null ? F("pill.addon", inst) : S("pill.noaddon"));
         _footAddon.ForeColor = inst != null ? Theme.Ok : Theme.Warn;
+        if (dir != null)
+        {
+            var mp = MarketplaceInstaller.InstalledVersion(dir);
+            var tip = mp != null ? F("pill.marketplace", mp) : S("pill.nomarketplace");
+            _addonTip.SetToolTip(_footAddon, tip);
+            _addonTip.SetToolTip(_addonPill, tip);
+        }
         // 1.0.12: "Allt fungerar" bara när det stämmer – spelmapp, addon på plats, addonen har sparat, automatisk
         // uppladdning på och inga fel. Annars visas det som faktiskt gäller.
         bool healthy = _app.State == TrayState.Normal && dir != null && inst != null && _app.HasSavedVariables

@@ -60,6 +60,8 @@ public sealed class Settings
     public Dictionary<string, long> UploadedSeq { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>SHA-256 för senast uppladdade innehåll per SavedVariables-fil.</summary>
     public Dictionary<string, string> UploadedSha { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>1.0.20: SHA-256 för det innehåll per SavedVariables-fil vars bildposter redan har lagts i kön.</summary>
+    public Dictionary<string, string> ShotsQueuedSha { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>SHA-256 för senast skickade DBCache.bin per fil.</summary>
     public Dictionary<string, string> HotfixSha { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>1.0.14: SHA-256 för senast skickade creaturecache.wdb per fil.</summary>
@@ -176,6 +178,47 @@ public sealed class Settings
     public bool ShowInDock { get; set; } = true;
 
     /// <summary>
+    /// 1.0.20: "Installera och uppdatera Forever Marketplace" – på som standard (förbockad, ägarens beslut). Av: addonen
+    /// installeras och uppdateras inte längre, men tas aldrig bort (<see cref="MarketplaceInstaller"/>).
+    /// </summary>
+    public bool InstallMarketplace { get; set; } = true;
+    /// <summary>
+    /// 1.0.20: "Dela priser från handelschatten" – på som standard. Bara när den är på får SafeFs läsa
+    /// ForeverMarketplace.lua, och då läses bara fältet <c>prices</c> och skickas bara föremål, sälj/köp, pris, tid,
+    /// fraktion och regeluppsättning (<see cref="TradePrices"/>) – aldrig namn eller meddelanden.
+    /// 1.0.21: samma kryssruta styr också den namnlösa annonsloggen <c>activity</c> (<see cref="TradeActivity"/>): vad
+    /// som köps, säljs, byts och erbjuds som tjänst.
+    /// </summary>
+    public bool ShareTradePrices { get; set; } = true;
+    /// <summary>1.0.20: raden i lägerjournalen om Forever Marketplace och handelspriserna har visats (en gång).</summary>
+    public bool MarketplaceIntroShown { get; set; }
+    /// <summary>1.0.20: SHA-256 för senast hanterade ForeverMarketplace.lua (nyckel = Privacy.FileKey(sökväg)).</summary>
+    public Dictionary<string, string> TradeSha { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>1.0.20: vattenmärke per ForeverMarketplace.lua – högsta tid (unixsekunder) som skickats. Bara nyare rader skickas.</summary>
+    public Dictionary<string, long> TradeMark { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// 1.0.21: eget vattenmärke per ForeverMarketplace.lua för annonsloggen <c>activity</c> (<see cref="TradeActivity"/>)
+    /// – högsta tid (unixsekunder) som skickats. Skilt från <see cref="TradeMark"/>: priser och annonser kommer i olika takt.
+    /// </summary>
+    public Dictionary<string, long> TradeActivityMark { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// 1.0.22: märken (<see cref="TradeActivity.SentKey"/>) för de skickade annonsraderna i de tre timmarna bakom
+    /// vattenmärket, per ForeverMarketplace.lua. Raderna i det överlappet läses om vid varje skickning (en
+    /// vidarebefordrad annons kan få en tid bakom vattenmärket) – märkena gör att bara de NYA skickas.
+    /// </summary>
+    public Dictionary<string, List<string>> TradeActivitySent { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// 1.0.21: SHA-256 för den ForeverMarketplace.lua vars annonslogg (<c>activity</c>) senast gicks igenom (nyckel =
+    /// Privacy.FileKey(sökväg)). Skild från <see cref="TradeSha"/>: en fil som 1.0.20 redan hanterat har TradeSha satt
+    /// men har aldrig lästs för annonserna – utan den här kartan hade dess rader väntat till nästa gång spelet sparar.
+    /// Saknas i äldre settings.json (tom karta): filen läses då en gång, sedan inte igen förrän den ändras.
+    /// </summary>
+    public Dictionary<string, string> TradeActivitySha { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>1.0.20: Marketplace-versionen som klienten bytte till medan en äldre fanns på plats (påminnelsen om /reload).</summary>
+    public string? MarketplaceReloadVersion { get; set; }
+    public DateTime? MarketplaceReloadSinceUtc { get; set; }
+
+    /// <summary>
     /// 1.0.19: fält som den här versionen inte känner till (skrivna av en nyare version) behålls när filen sparas –
     /// förr försvann de om man gick tillbaka till en äldre version och sedan uppdaterade igen.
     /// </summary>
@@ -186,6 +229,10 @@ public sealed class Settings
     [JsonIgnore] public bool CreatureCacheOn => UploadCreatureCache && Features.On(this, Features.Creatures);
     [JsonIgnore] public bool ShotsOn => UploadShots && Features.On(this, Features.Shots);
     [JsonIgnore] public bool AuctionsOn => ShareAuctionPrices && Features.On(this, Features.Auctions);
+    /// <summary>1.0.20: Forever Marketplace installeras/uppdateras: inställningen och inte avstängd av guiden.</summary>
+    [JsonIgnore] public bool MarketplaceOn => InstallMarketplace && Features.On(this, Features.Marketplace);
+    /// <summary>1.0.20: handelspriserna delas: inställningen och inte avstängd av guiden.</summary>
+    [JsonIgnore] public bool TradeOn => ShareTradePrices && Features.On(this, Features.Trade);
 
     [JsonIgnore] public string FilePath { get; private set; } = "";
 
@@ -284,9 +331,15 @@ public sealed class Settings
         s.HotfixSha = new(s.HotfixSha, StringComparer.OrdinalIgnoreCase);
         s.CreatureCacheSha = new(s.CreatureCacheSha ?? new(), StringComparer.OrdinalIgnoreCase);
         s.UploadedSha = new(s.UploadedSha, StringComparer.OrdinalIgnoreCase);
+        s.ShotsQueuedSha = new(s.ShotsQueuedSha ?? new(), StringComparer.OrdinalIgnoreCase);
         s.Shots = new((s.Shots ?? new()).Where(p => p.Value is not null), StringComparer.Ordinal);
         s.AuctionSha = new(s.AuctionSha ?? new(), StringComparer.OrdinalIgnoreCase);
         s.AuctionDay = new(s.AuctionDay ?? new(), StringComparer.OrdinalIgnoreCase);
+        s.TradeSha = new(s.TradeSha ?? new(), StringComparer.OrdinalIgnoreCase);
+        s.TradeMark = new(s.TradeMark ?? new(), StringComparer.OrdinalIgnoreCase);
+        s.TradeActivityMark = new(s.TradeActivityMark ?? new(), StringComparer.OrdinalIgnoreCase);
+        s.TradeActivitySent = new(s.TradeActivitySent ?? new(), StringComparer.OrdinalIgnoreCase);
+        s.TradeActivitySha = new(s.TradeActivitySha ?? new(), StringComparer.OrdinalIgnoreCase);
         s.FilePath = path;
         return s;
     }

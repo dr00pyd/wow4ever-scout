@@ -17,13 +17,16 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _shots = Check(S("set.shots")); // 1.0.15: bilder tagna med /scout bild
     private readonly CheckBox _shotClean = Check(S("set.shotclean")); // 1.0.19: skickade bilder tas bort (av som standard)
     private readonly CheckBox _auction = Check(S("set.auction"));
+    private readonly CheckBox _marketplace = Check(S("set.marketplace")); // 1.0.20: på som standard
+    private readonly CheckBox _trade = Check(S("set.trade"));             // 1.0.20: på som standard
     private readonly CheckBox _askClose = Check(S("set.askclose"));
     private readonly Label _error = Theme.Label("", 9.5f, Theme.Err);
 
     public bool Unlinked { get; private set; }
 
     /// <param name="linkWithBrowser">"Logga in med webbläsaren" (ScoutApp.LinkWithBrowser); null = ingen sådan knapp.</param>
-    public SettingsForm(Settings settings, bool startInDirPicker = false, Func<IWin32Window, Task<Contributor?>>? linkWithBrowser = null)
+    /// <param name="marketplaceVersion">1.0.20: installerad Forever Marketplace (null = saknas eller ingen spelkatalog).</param>
+    public SettingsForm(Settings settings, bool startInDirPicker = false, Func<IWin32Window, Task<Contributor?>>? linkWithBrowser = null, string? marketplaceVersion = null)
     {
         _settings = settings;
         Text = startInDirPicker ? S("pick.title") : S("set.title");
@@ -68,6 +71,12 @@ internal sealed class SettingsForm : Form
             flow.Controls.Add(_auction);
             var auctionHint = new Label { Text = S("set.auction.hint"), AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = Theme.Muted, Font = Theme.Ui(9f), Margin = new Padding(20, 0, 0, 4) };
             flow.Controls.Add(auctionHint);
+            // 1.0.20: Forever Marketplace och priser från handelschatten
+            flow.Controls.Add(_marketplace);
+            flow.Controls.Add(new Label { Text = S("set.marketplace.hint") + " " + (marketplaceVersion is { } mv ? F("set.marketplace.installed", mv) : S("set.marketplace.none")),
+                AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = Theme.Muted, Font = Theme.Ui(9f), Margin = new Padding(20, 0, 0, 4) });
+            flow.Controls.Add(_trade);
+            flow.Controls.Add(new Label { Text = S("set.trade.hint"), AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = Theme.Muted, Font = Theme.Ui(9f), Margin = new Padding(20, 0, 0, 4) });
             flow.Controls.Add(_autostart);
             flow.Controls.Add(_askClose);
             // 1.0.13: beta-kanalen för testare
@@ -136,6 +145,8 @@ internal sealed class SettingsForm : Form
         _shots.Checked = settings.UploadShots;
         _shotClean.Checked = settings.CleanUploadedShots;
         _auction.Checked = settings.ShareAuctionPrices;
+        _marketplace.Checked = settings.InstallMarketplace;
+        _trade.Checked = settings.ShareTradePrices;
         _askClose.Checked = !settings.DontAskOnClose;
         _beta.Checked = settings.Beta;
         FillDirs(WowLocator.Locate());
@@ -178,6 +189,8 @@ internal sealed class SettingsForm : Form
         _settings.UploadShots = _shots.Checked;
         _settings.CleanUploadedShots = _shotClean.Checked;
         _settings.ShareAuctionPrices = _auction.Checked;
+        _settings.InstallMarketplace = _marketplace.Checked;
+        _settings.ShareTradePrices = _trade.Checked;
         _settings.DontAskOnClose = !_askClose.Checked;
         _settings.Beta = _beta.Checked;
         try { if (_autostart.Checked != Autostart.IsEnabled) Autostart.Set(_autostart.Checked); }

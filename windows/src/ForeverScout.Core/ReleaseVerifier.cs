@@ -6,8 +6,9 @@ using System.Text.RegularExpressions;
 namespace ForeverScout.Core;
 
 /// <summary>Client = fristående (full) exe, Lite = ramverksberoende exe (kräver .NET 10 Desktop Runtime), Addon = addon-zip,
-/// Mac = zip med det signerade och notariserade .app-paketet (bara i signature3-formatet).</summary>
-public enum ReleaseKind { Client, Addon, Lite, Mac, Linux }
+/// Mac = zip med det signerade och notariserade .app-paketet (bara i signature3-formatet). 1.0.20: Marketplace = zip med
+/// den fristående addonen Forever Marketplace (bara med <c>signatureAll</c>).</summary>
+public enum ReleaseKind { Client, Addon, Lite, Mac, Linux, Marketplace }
 
 public sealed record ReleaseFile(ReleaseKind Kind, string Version, string FileName, string Sha256, string Signature);
 
@@ -27,6 +28,10 @@ public sealed class SignedRelease
     /// <summary>Linux-appen (bara när svaret verifierats med signature5, se <see cref="ReleaseVerifier.VerifyLinux"/>).</summary>
     public string? Linux { get; init; }
     public ReleaseFile? LinuxFile { get; init; }
+    /// <summary>1.0.20: addonen Forever Marketplace (mappen ForeverMarketplace). Bara när svaret verifierats med
+    /// <c>signatureAll</c> och fälten står i den signerade listan – annars null (se <see cref="MarketplaceInstaller"/>).</summary>
+    public string? Marketplace { get; init; }
+    public ReleaseFile? MarketplaceFile { get; init; }
     public string? Issued { get; init; }
     /// <summary>Verifierades svaret med signature2 (utökat fältset)? Alltid sant från 1.0.7, som kräver signature2 (L10).</summary>
     public bool HasSignature2 { get; init; }
@@ -58,8 +63,8 @@ public sealed class SignedRelease
     /// <summary>Beskedet på användarens språk (det andra språket om det egna saknas).</summary>
     public string? NoticeFor(bool swedish) => swedish ? Notice ?? NoticeEn : NoticeEn ?? Notice;
 
-    public ReleaseFile? File(ReleaseKind k) => k switch { ReleaseKind.Client => ClientFile, ReleaseKind.Lite => LiteFile, ReleaseKind.Mac => MacFile, ReleaseKind.Linux => LinuxFile, _ => AddonFile };
-    public string? VersionOf(ReleaseKind k) => k switch { ReleaseKind.Client => Client, ReleaseKind.Lite => Lite, ReleaseKind.Mac => Mac, ReleaseKind.Linux => Linux, _ => Addon };
+    public ReleaseFile? File(ReleaseKind k) => k switch { ReleaseKind.Client => ClientFile, ReleaseKind.Lite => LiteFile, ReleaseKind.Mac => MacFile, ReleaseKind.Linux => LinuxFile, ReleaseKind.Marketplace => MarketplaceFile, _ => AddonFile };
+    public string? VersionOf(ReleaseKind k) => k switch { ReleaseKind.Client => Client, ReleaseKind.Lite => Lite, ReleaseKind.Mac => Mac, ReleaseKind.Linux => Linux, ReleaseKind.Marketplace => Marketplace, _ => Addon };
     public bool IsAddonBlocked(string? version) => version != null && BlockedAddons.Contains(version);
 }
 
@@ -224,7 +229,7 @@ public static partial class ReleaseVerifier
     public static byte[] FileMessage(ReleaseKind kind, string version, string sha256) =>
         Encoding.UTF8.GetBytes($"ForeverScout-file/v1\n{KindName(kind)}\n{version}\n{sha256.ToLowerInvariant()}");
 
-    public static string KindName(ReleaseKind kind) => kind switch { ReleaseKind.Client => "client", ReleaseKind.Lite => "lite", ReleaseKind.Mac => "mac", ReleaseKind.Linux => "linux", _ => "addon" };
+    public static string KindName(ReleaseKind kind) => kind switch { ReleaseKind.Client => "client", ReleaseKind.Lite => "lite", ReleaseKind.Mac => "mac", ReleaseKind.Linux => "linux", ReleaseKind.Marketplace => "marketplace", _ => "addon" };
 
     [GeneratedRegex(@"-----BEGIN PUBLIC KEY-----[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----")]
     private static partial Regex PemBlock();
@@ -379,6 +384,15 @@ public static partial class ReleaseVerifier
                 return new ReleaseFile(k, version, file, sha, fsig!);
             }
 
+            // 1.0.20: Forever Marketplace – bara med signatureAll (fälten finns inte i någon av de gamla signaturerna). Ett
+            // ogiltigt marketplace-fält gör bara att addonen inte installeras; versionskontrollen i övrigt gäller som förut.
+            ReleaseFile? marketplace = null;
+            if (covered != null)
+            {
+                try { marketplace = FileOf(ReleaseKind.Marketplace, "marketplace", "marketplaceFile", "marketplaceSha256", "marketplaceSig"); }
+                catch (ApiException) { marketplace = null; }
+            }
+
             var blocked = new List<string>();
             if (root.TryGetProperty("blockedAddons", out var b) && b.ValueKind == JsonValueKind.Array)
                 foreach (var x in b.EnumerateArray())
@@ -402,6 +416,8 @@ public static partial class ReleaseVerifier
                 // Linux-fälten är bara signerade av signature5 – utan den ignoreras de.
                 Linux = linux || covered != null ? Str("linux") : null,
                 LinuxFile = linux || covered != null ? FileOf(ReleaseKind.Linux, "linux", "linuxFile", "linuxSha256", "linuxSig") : null,
+                Marketplace = marketplace?.Version,
+                MarketplaceFile = marketplace,
                 Issued = Str("issued"),
                 BlockedAddons = blocked,
                 SignedAll = covered != null,

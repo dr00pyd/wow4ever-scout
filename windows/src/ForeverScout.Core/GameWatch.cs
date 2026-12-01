@@ -49,15 +49,46 @@ public static class ReloadReminder
     /// <summary>Spelet har sparat (SavedVariables) efter bytet: nästa gång gränssnittet laddas är det med de nya filerna.</summary>
     public static bool OnGameSaved(Settings s, DateTime? newestSaveUtc)
     {
-        if (s.AddonReloadVersion is null || s.AddonReloadSinceUtc is not { } since || newestSaveUtc is not { } save) return false;
-        return save > since + Margin && Clear(s);
+        if (newestSaveUtc is not { } save) return false;
+        bool changed = false;
+        if (s.AddonReloadVersion is not null && s.AddonReloadSinceUtc is { } since && save > since + Margin) changed |= Clear(s);
+        // 1.0.20: samma regel för Forever Marketplace.
+        if (s.MarketplaceReloadVersion is not null && s.MarketplaceReloadSinceUtc is { } mSince && save > mSince + Margin) changed |= ClearMarketplace(s);
+        return changed;
     }
 
     /// <summary>Tar bort en påminnelse som är äldre än ett dygn (eller saknar tid).</summary>
     public static bool Expire(Settings s, DateTime nowUtc)
     {
-        if (s.AddonReloadVersion is null && s.AddonReloadSinceUtc is null) return false;
-        return Pending(s, nowUtc) is null && Clear(s);
+        bool changed = false;
+        if ((s.AddonReloadVersion is not null || s.AddonReloadSinceUtc is not null) && Pending(s, nowUtc) is null) changed |= Clear(s);
+        if ((s.MarketplaceReloadVersion is not null || s.MarketplaceReloadSinceUtc is not null) && PendingMarketplace(s, nowUtc) is null) changed |= ClearMarketplace(s);
+        return changed;
+    }
+
+    /// <summary>
+    /// 1.0.20: Forever Marketplace har bytts ut (<see cref="MarketplaceInstaller"/>). Som <see cref="OnInstalled"/>: bara
+    /// ett byte av en redan installerad version ger en påminnelse. Tas bort när spelet har sparat eller efter ett dygn
+    /// (Marketplace laddar inte upp något som visar vilken version spelet kör).
+    /// </summary>
+    public static bool OnMarketplaceInstalled(Settings s, string? previous, string? installed, DateTime nowUtc)
+    {
+        if (previous is null || installed is null || AddonInstaller.CompareVersions(installed, previous) == 0) return false;
+        s.MarketplaceReloadVersion = installed;
+        s.MarketplaceReloadSinceUtc = nowUtc;
+        return true;
+    }
+
+    /// <summary>1.0.20: Marketplace-versionen som väntar på /reload, eller null.</summary>
+    public static string? PendingMarketplace(Settings s, DateTime nowUtc) =>
+        s.MarketplaceReloadVersion is { Length: > 0 } v && s.MarketplaceReloadSinceUtc is { } since && nowUtc - since < MaxAge ? v : null;
+
+    public static bool ClearMarketplace(Settings s)
+    {
+        bool had = s.MarketplaceReloadVersion is not null || s.MarketplaceReloadSinceUtc is not null;
+        s.MarketplaceReloadVersion = null;
+        s.MarketplaceReloadSinceUtc = null;
+        return had;
     }
 
     public static bool Clear(Settings s)
@@ -238,6 +269,8 @@ public static class GameWatch
         if (ReloadReminder.Pending(s, nowUtc) is { } v)
             return new Notice(Strings.F("reload.notice", v), Strings.S("reload.notice.body"), Warning: false);
         if (silentActive) return new Notice(Strings.S("silent.title"), Strings.S("silent.body"), Warning: true);
+        if (ReloadReminder.PendingMarketplace(s, nowUtc) is { } m)
+            return new Notice(Strings.F("reload.notice.marketplace", m), Strings.S("reload.notice.body"), Warning: false);
         return null;
     }
 }

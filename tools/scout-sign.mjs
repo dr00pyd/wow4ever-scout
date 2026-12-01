@@ -12,9 +12,11 @@
 //       [--addon <ForeverScout-addon.zip>] [--addon-version x.y.z] [--out public/scout] [--block 0.9.0,0.9.1]
 //       [--mac <ForeverScout-mac.zip>] [--mac-version x.y.z] [--allow-unnotarized] [--dmg <ForeverScout-x.y.z.dmg>]
 //       [--linux <ForeverScout-x86_64.AppImage>] [--linux-version x.y.z]
+//       [--marketplace <ForeverMarketplace-x.y.z.zip> --marketplace-version x.y.z]
 //       [--min-client x.y.z|none] [--notice "text"|none] [--notice-en "text"|none] [--off shotlist,shotclean|none]
 //       [--revoke-primary <huvudnyckelns publika .pem>|none] [--client-keys <UpdateKeys.cs>]
-//       Kopierar filerna till <out> (ForeverScout.exe, ForeverScout-addon.zip, ForeverScout-mac.zip) och skriver
+//       Kopierar filerna till <out> (ForeverScout.exe, ForeverScout-addon.zip, ForeverScout-mac.zip,
+//       ForeverMarketplace.zip) och skriver
 //       <out>/version.json. En del som inte anges (t.ex. bara --addon) behålls från befintlig version.json med sin
 //       gamla filsignatur.
 //
@@ -22,6 +24,11 @@
 //       (client/mac/build.sh). Vår signatur läggs alltså ovanpå Apples. Skriptet kontrollerar att zip:en innehåller
 //       *.app/Contents/Info.plist, _CodeSignature/CodeResources och den staplade biljetten Contents/CodeResources;
 //       --allow-unnotarized hoppar över de två sista (bara för test, släpp aldrig en sådan fil).
+//
+//   --marketplace: zip:en med den fristående addonen Forever Marketplace (mappen ForeverMarketplace/, byggd av
+//       marketplace-release.sh i skillen guide-deploy ur taggen vX.Y.Z). --marketplace-version krävs och ska vara
+//       versionen i zip:ens ForeverMarketplace/*.toc ("## Version:"). Klienten installerar och uppdaterar addonen ur
+//       versionsinfon; fälten täcks bara av signatureAll (se nedan).
 //
 // Format (måste matcha client/windows/src/ForeverScout.Core/ReleaseVerifier.cs):
 //   - Filsignatur (clientSig/addonSig) över UTF-8 "ForeverScout-file/v1\n<client|addon>\n<version>\n<sha256 hex>".
@@ -59,6 +66,10 @@
 //                    signera med reservnyckeln tills alla klienter uppdaterat; nästa klientsläpp får en NY
 //                    huvudnyckel men SAMMA reservnyckel (äldre klienter litar då bara på reservnyckeln).
 //     Fälten behålls från befintlig version.json tills de ändras eller tas bort.
+//       marketplace, marketplaceFile, marketplaceSha256, marketplaceSig – 2026-11-29: den fristående addonen Forever
+//                    Marketplace (--marketplace). Filsignatur kind "marketplace". Hör till kanalen som en fil (beta har
+//                    sin egen, ForeverMarketplace-beta.zip) och behålls tills den signeras om – följer alltså INTE den
+//                    vanliga kanalen som inställningarna ovan.
 //   - Signaturer: base64 av IEEE P1363 (r||s, 64 byte).
 //   blockedAddons ingår inte i signaturen (servern kan lägga till via SCOUT_BLOCKED_ADDONS).
 // Servern ska skicka de signerade fälten och "signature" oförändrade i GET /api/bidrag/version.
@@ -80,8 +91,12 @@ const DMG_FIELDS = ["dmg", "dmgFile", "dmgSha256", "dmgSig"];
 const SIGNED_FIELDS_4 = [...SIGNED_FIELDS_3, ...DMG_FIELDS].sort();
 const LINUX_FIELDS = ["linux", "linuxFile", "linuxSha256", "linuxSig"];
 const SIGNED_FIELDS_5 = [...SIGNED_FIELDS_4, ...LINUX_FIELDS].sort();
+/** Inställningar för hela kanalen (bara signatureAll): beta-filen följer alltid den vanliga, "none" tar bort. */
+const SETTING_FIELDS = ["minClient", "notice", "noticeEn", "off", "primaryRevoked"];
+/** 2026-11-29: den fristående addonen Forever Marketplace – en fil per kanal, som addon-fälten (bara signatureAll). */
+const MARKETPLACE_FIELDS = ["marketplace", "marketplaceFile", "marketplaceSha256", "marketplaceSig"];
 /** Fält som bara signatureAll täcker. Nya fält läggs här – klienten behöver inte ändras för att verifiera dem. */
-const EXTRA_FIELDS = ["minClient", "notice", "noticeEn", "off", "primaryRevoked"];
+const EXTRA_FIELDS = [...SETTING_FIELDS, ...MARKETPLACE_FIELDS].sort();
 /**
  * 2026-11-17 (klient 1.0.19): funktioner som kan stängas av för alla klienter utan nytt klientsläpp (--off, signerat
  * fält "off", kommaseparerat). Klienter till och med 1.0.18 ignorerar fältet.
@@ -117,6 +132,7 @@ const ADDON_FILE = "ForeverScout-addon.zip";
 const MAC_FILE = "ForeverScout-mac.zip";
 const DMG_FILE = "ForeverScout-mac.dmg";
 const LINUX_FILE = "ForeverScout-x86_64.AppImage";
+const MARKETPLACE_FILE = "ForeverMarketplace.zip";
 
 /** Beta-kanalens filnamn: "ForeverScout-beta.exe", "ForeverScout-addon-beta.zip", "ForeverScout-beta-x86_64.AppImage". */
 export function betaName(n) {
@@ -126,7 +142,7 @@ export function betaName(n) {
 }
 
 const FLAGS = new Set(["genkey", "key", "version", "exe", "exe-lite", "lite-version", "setup", "setup-version", "addon", "addon-version", "out", "block",
-  "mac", "mac-version", "allow-unnotarized", "dmg", "linux", "linux-version", "channel", "min-client", "store-version", "notice", "notice-en", "off", "revoke-primary", "client-keys"]);
+  "mac", "mac-version", "allow-unnotarized", "dmg", "linux", "linux-version", "marketplace", "marketplace-version", "channel", "min-client", "store-version", "notice", "notice-en", "off", "revoke-primary", "client-keys"]);
 
 function args(argv) {
   const out = {};
@@ -157,7 +173,7 @@ export const canonical2 = (obj) => canonical(obj, SIGNED_FIELDS_2);
 export const canonical3 = (obj) => canonical(obj, SIGNED_FIELDS_3);
 export const canonical4 = (obj) => canonical(obj, SIGNED_FIELDS_4);
 export const canonical5 = (obj) => canonical(obj, SIGNED_FIELDS_5);
-export { SIGNED_FIELDS, SIGNED_FIELDS_2, SIGNED_FIELDS_3, SIGNED_FIELDS_4, SIGNED_FIELDS_5, EXTRA_FIELDS };
+export { SIGNED_FIELDS, SIGNED_FIELDS_2, SIGNED_FIELDS_3, SIGNED_FIELDS_4, SIGNED_FIELDS_5, EXTRA_FIELDS, SETTING_FIELDS, MARKETPLACE_FIELDS };
 
 /** Namnen på posterna i en zip (centralkatalogen; zip64 stöds inte – macOS-zip:en är långt under 4 GB). */
 export function zipEntryNames(buf) {
@@ -227,6 +243,37 @@ export function checkAddonZip(buf, version) {
   return null;
 }
 
+/**
+ * 2026-11-29: Forever Marketplace-zip:en. Klienten packar upp den i spelets AddOns-mapp, så den får bara innehålla
+ * mappen ForeverMarketplace/ (en annan mapp i roten skulle skriva över en annan addon), inga konstiga sökvägar, och
+ * versionen i varje .toc (och ns.VERSION i Core/Constants.lua, om filen finns) ska vara den som signeras – annars
+ * installerar klienterna om addonen gång på gång. Returnerar ett felmeddelande eller null.
+ */
+export function checkMarketplaceZip(buf, version) {
+  if (buf[0] !== 0x50 || buf[1] !== 0x4b) return "--marketplace ska vara en zip (mappen ForeverMarketplace/ med .toc/.lua)";
+  let names;
+  try { names = zipEntryNames(buf); } catch (e) { return `--marketplace: ${e.message}`; }
+  if (!names.length) return "--marketplace: zip:en är tom";
+  const bad = names.find((n) => !n.startsWith("ForeverMarketplace/") || n.includes("\\") || n.split("/").some((p) => p === ".." || p === "."));
+  if (bad) return `--marketplace: zip:en får bara innehålla mappen ForeverMarketplace/ (hittade ${bad})`;
+  const tocs = names.filter((n) => /^ForeverMarketplace\/[^/]+\.toc$/.test(n));
+  if (!tocs.includes("ForeverMarketplace/ForeverMarketplace.toc")) return "--marketplace: ForeverMarketplace/ForeverMarketplace.toc saknas i zip:en";
+  try {
+    for (const t of tocs) {
+      const tv = /^## Version:\s*(\S+)/m.exec(zipEntry(buf, t).toString("utf8"))?.[1];
+      if (tv !== version) return `--marketplace: ${t} har version ${tv ?? "?"}, men --marketplace-version är ${version}`;
+    }
+    const constants = zipEntry(buf, "ForeverMarketplace/Core/Constants.lua");
+    if (constants) {
+      const cv = /ns\.VERSION = "([^"]*)"/.exec(constants.toString("utf8"))?.[1];
+      if (cv !== version) return `--marketplace: Core/Constants.lua har ns.VERSION ${cv ?? "?"}, men --marketplace-version är ${version}`;
+    }
+  } catch (e) {
+    return `--marketplace: ${e.message}`;
+  }
+  return null;
+}
+
 /** Kontrollerar att zip:en är ett macOS-paket som är kodsignerat och (om inte allowUnnotarized) staplat. */
 export function checkMacZip(buf, allowUnnotarized = false) {
   if (buf[0] !== 0x50 || buf[1] !== 0x4b) return "--mac ska vara en zip (ditto -c -k --keepParent Forever\\ Scout.app)";
@@ -267,7 +314,7 @@ function release(a) {
   if (typeof a.key !== "string") fail("--key <privat.pem> krävs");
   if (typeof a.version !== "string" || !VERSION.test(a.version)) fail("--version x.y.z krävs");
   const extras = a["min-client"] !== undefined || a.notice !== undefined || a["notice-en"] !== undefined || a.off !== undefined || a["revoke-primary"] !== undefined;
-  if (!a.exe && !a["exe-lite"] && !a.setup && !a.addon && !a.mac && !a.dmg && !a.linux && !extras) fail("ange --exe, --exe-lite, --setup, --addon, --mac, --dmg, --linux, --min-client, --notice, --off och/eller --revoke-primary");
+  if (!a.exe && !a["exe-lite"] && !a.setup && !a.addon && !a.mac && !a.dmg && !a.linux && !a.marketplace && !extras) fail("ange --exe, --exe-lite, --setup, --addon, --mac, --dmg, --linux, --marketplace, --min-client, --notice, --off och/eller --revoke-primary");
   const linuxVersion = typeof a["linux-version"] === "string" ? a["linux-version"] : a.version;
   if (!VERSION.test(linuxVersion)) fail("ogiltig --linux-version");
   const macVersion = typeof a["mac-version"] === "string" ? a["mac-version"] : a.version;
@@ -278,6 +325,10 @@ function release(a) {
   if (!VERSION.test(liteVersion)) fail("ogiltig --lite-version");
   const addonVersion = typeof a["addon-version"] === "string" ? a["addon-version"] : a.version;
   if (!VERSION.test(addonVersion)) fail("ogiltig --addon-version");
+  // Forever Marketplace har en egen versionsserie: ingen standard ur --version, och bara x.y.z (inga betaversioner).
+  const marketplaceVersion = a["marketplace-version"];
+  if (a.marketplace !== undefined && (typeof marketplaceVersion !== "string" || !/^\d{1,4}\.\d{1,6}\.\d{1,6}$/.test(marketplaceVersion))) fail("--marketplace kräver --marketplace-version x.y.z");
+  if (a.marketplace === undefined && marketplaceVersion !== undefined) fail("--marketplace-version utan --marketplace <zip>");
 
   const privateKey = createPrivateKey(readFileSync(a.key));
   if (privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1") fail("nyckeln är inte ECDSA P-256");
@@ -302,7 +353,9 @@ function release(a) {
   const m = { v: 1 };
   for (const k of SIGNED_FIELDS_5) if (k !== "v" && k !== "issued" && prev[k] !== undefined) m[k] = prev[k];
   // Lägsta version och besked ligger kvar tills de ändras eller tas bort ("none").
-  for (const k of EXTRA_FIELDS) if (typeof prev[k] === "string" && prev[k]) m[k] = prev[k];
+  for (const k of SETTING_FIELDS) if (typeof prev[k] === "string" && prev[k]) m[k] = prev[k];
+  // Forever Marketplace ligger kvar med sin gamla filsignatur tills den signeras om (kontrolleras nedan).
+  for (const k of MARKETPLACE_FIELDS) if (prev[k] !== undefined) m[k] = prev[k];
   const extra = (flag, key, check) => {
     const v = a[flag];
     if (v === undefined) return;
@@ -319,7 +372,7 @@ function release(a) {
   if (beta) {
     if (extras) fail("--min-client, --notice, --off och --revoke-primary sätts på den vanliga kanalen (utan --channel beta); beta-filen följer den");
     const stable = existsSync(stablePath) ? JSON.parse(readFileSync(stablePath, "utf8")) : {};
-    for (const k of EXTRA_FIELDS) {
+    for (const k of SETTING_FIELDS) {
       if (typeof stable[k] === "string" && stable[k]) m[k] = stable[k];
       else delete m[k];
     }
@@ -422,9 +475,20 @@ function release(a) {
     copyFileSync(a.linux, join(out, fileName(LINUX_FILE)));
     Object.assign(m, { linux: linuxVersion, linuxFile: fileName(LINUX_FILE), linuxSha256: h, linuxSig: signB64(privateKey, fileMessage("linux", linuxVersion, h)) });
   }
+  if (a.marketplace) {
+    if (typeof a.marketplace !== "string" || !existsSync(a.marketplace)) fail(`hittar inte --marketplace ${a.marketplace}`);
+    const buf = readFileSync(a.marketplace);
+    const problem = checkMarketplaceZip(buf, marketplaceVersion);
+    if (problem) fail(problem);
+    const h = sha256(buf);
+    copyFileSync(a.marketplace, join(out, fileName(MARKETPLACE_FILE)));
+    Object.assign(m, { marketplace: marketplaceVersion, marketplaceFile: fileName(MARKETPLACE_FILE), marketplaceSha256: h, marketplaceSig: signB64(privateKey, fileMessage("marketplace", marketplaceVersion, h)) });
+  }
   // Behållna delar måste fortfarande verifiera mot samma nyckel.
-  for (const [kind, ver, sh, sig] of [["client", m.client, m.sha256, m.clientSig], ["lite", m.lite, m.liteSha256, m.liteSig], ["setup", m.setup, m.setupSha256, m.setupSig], ["addon", m.addon, m.addonSha256, m.addonSig], ["mac", m.mac, m.macSha256, m.macSig], ["dmg", m.dmg, m.dmgSha256, m.dmgSig], ["linux", m.linux, m.linuxSha256, m.linuxSig]]) {
-    if (ver && !verifyB64(publicKey, fileMessage(kind, ver, sh), sig)) fail(`befintlig ${kind}-signatur stämmer inte med nyckeln – signera om med --${kind === "client" ? "exe" : kind === "lite" ? "exe-lite" : kind === "setup" ? "setup" : kind === "mac" ? "mac" : kind === "dmg" ? "dmg" : kind === "linux" ? "linux" : "addon"}`);
+  const resignFlag = { client: "exe", lite: "exe-lite", setup: "setup", addon: "addon", mac: "mac", dmg: "dmg", linux: "linux", marketplace: "marketplace" };
+  for (const [kind, ver, sh, sig] of [["client", m.client, m.sha256, m.clientSig], ["lite", m.lite, m.liteSha256, m.liteSig], ["setup", m.setup, m.setupSha256, m.setupSig], ["addon", m.addon, m.addonSha256, m.addonSig], ["mac", m.mac, m.macSha256, m.macSig], ["dmg", m.dmg, m.dmgSha256, m.dmgSig], ["linux", m.linux, m.linuxSha256, m.linuxSig], ["marketplace", m.marketplace, m.marketplaceSha256, m.marketplaceSig]]) {
+    // En signatur eller kontrollsumma som saknas eller inte är text (handredigerad fil) är också fel – ingen krasch.
+    if (ver && (typeof sh !== "string" || typeof sig !== "string" || !verifyB64(publicKey, fileMessage(kind, ver, sh), sig))) fail(`befintlig ${kind}-signatur stämmer inte med nyckeln – signera om med --${resignFlag[kind]}`);
   }
   // En lägsta version som en plattform inte kan uppdatera sig till stänger ute alla på den plattformen – de får
   // "uppdatera" utan att det finns något att uppdatera till. Microsoft Store syns inte i versionsinfon: den som sätter
@@ -487,6 +551,7 @@ function release(a) {
   if (a.mac) console.log(`  mac    ${m.mac}  sha256 ${m.macSha256}`);
   if (a.dmg) console.log(`  dmg    ${m.dmg}  sha256 ${m.dmgSha256}`);
   if (a.linux) console.log(`  linux  ${m.linux}  sha256 ${m.linuxSha256}`);
+  if (a.marketplace) console.log(`  marketplace ${m.marketplace}  sha256 ${m.marketplaceSha256}`);
   // Alltid utskrivet: de här fälten ligger kvar mellan släppen och ska inte kunna glömmas.
   console.log(`  lägsta klientversion: ${m.minClient ?? "ingen"}`);
   console.log(`  besked: ${m.notice ?? "inget"}${m.noticeEn ? ` / ${m.noticeEn}` : ""}`);
@@ -501,10 +566,10 @@ function release(a) {
     // kanalens nyare version (beta-filen pekade länge på Mac 1.0.12 medan den vanliga hade 1.0.17).
     const num = (v) => String(v).split(/[-+]/)[0].split(".").map(Number).concat(0, 0).slice(0, 3);
     const older = (x, y) => { const [u, w] = [num(x), num(y)]; for (let i = 0; i < 3; i++) if (u[i] !== w[i]) return u[i] < w[i]; return false; };
-    for (const [name, k, flag] of [["Windows", "client", "--exe"], ["lite", "lite", "--exe-lite"], ["Mac", "mac", "--mac/--dmg"], ["Linux", "linux", "--linux"], ["addonen", "addon", "--addon"]])
+    for (const [name, k, flag] of [["Windows", "client", "--exe"], ["lite", "lite", "--exe-lite"], ["Mac", "mac", "--mac/--dmg"], ["Linux", "linux", "--linux"], ["addonen", "addon", "--addon"], ["Forever Marketplace", "marketplace", "--marketplace"]])
       if (m[k] && b[k] && older(b[k], m[k])) console.log(`  OBS: beta-kanalen ligger efter för ${name} (${b[k]} mot ${m[k]}) – signera om beta-kanalen med ${flag} så att beta-klienterna får den.`);
     if ((b.primaryRevoked ?? null) !== (m.primaryRevoked ?? null)) console.log("  VIKTIGT: version-beta.json känner inte till återkallelsen – klienter på beta-kanalen litar fortfarande på huvudnyckeln. Signera om beta-kanalen med reservnyckeln NU (alla filer).");
-    if (EXTRA_FIELDS.some((k) => (b[k] ?? null) !== (m[k] ?? null))) console.log("  OBS: version-beta.json har en annan lägsta version eller ett annat besked – signera om beta-kanalen så att den följer med.");
+    if (SETTING_FIELDS.some((k) => (b[k] ?? null) !== (m[k] ?? null))) console.log("  OBS: version-beta.json har en annan lägsta version eller ett annat besked – signera om beta-kanalen så att den följer med.");
   }
 }
 

@@ -159,6 +159,41 @@ public static class UploadPreview
                 catch (Exception ex) when (ex is IOException or SafeFsException or ScoutException) { Line(Strings.Error(ex)); }
             }
         }
+
+        // 1.0.20: priser från handelschatten (Forever Marketplace). Filen visas aldrig – den innehåller spelarnamn och
+        // meddelanden – bara exakt de rader som skickas.
+        // 1.0.21: plus annonsraderna (activity) – köper, säljer, byten och tjänster – i samma anrop.
+        Line(new string('=', 78));
+        if (!settings.TradeOn || !SafeFs.TradeFilesAllowed)
+            Line(sv ? $"Priser från handelschatten: delas inte (Inställningar → \"Dela priser och annonser från handelschatten\" är av{(settings.ShareTradePrices ? " eller avstängt av guiden" : "")}). {TradePrices.FileName} läses inte."
+                    : $"Trade chat prices: not shared (Settings → \"Share prices and listings from trade chat\" is off{(settings.ShareTradePrices ? " or switched off by the guide" : "")}). {TradePrices.FileName} is not read.");
+        else
+        {
+            var found = WowLocator.TradeFiles(dir);
+            if (found.Count == 0) Line(sv ? $"Priser från handelschatten: ingen {TradePrices.FileName} hittades (Forever Marketplace har inte sparat något än)."
+                                          : $"Trade chat prices: no {TradePrices.FileName} found (Forever Marketplace has not saved anything yet).");
+            var addon = TradePrices.AddonVersion(MarketplaceInstaller.InstalledVersion(dir));
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            foreach (var f in found)
+            {
+                try
+                {
+                    var read = TradePrices.Read(SafeFs.ReadAllBytes(f));
+                    var rows = TradePrices.Select(read.Rows, TradePrices.Mark(settings, Privacy.FileKey(f)), now);
+                    var acts = TradeActivity.Select(read.Activity, TradeActivity.Mark(settings, Privacy.FileKey(f)), now, settings.TradeActivitySent.GetValueOrDefault(Privacy.FileKey(f))); // 1.0.21
+                    Line(sv ? $"Priser från handelschatten ur {TradePrices.FileName}: POST {api.BaseUri.Host}/api/bidrag/handel – {rows.Count:N0} rader skickas (bara föremål, sälj/köp, pris per styck i koppar, tid, fraktion och regeluppsättning). Ur filen läses bara prislistan och den namnlösa annonsloggen – aldrig namn eller meddelanden. Filen själv skickas inte."
+                            : $"Trade chat prices from {TradePrices.FileName}: POST {api.BaseUri.Host}/api/bidrag/handel – {rows.Count:N0} rows will be sent (only item, sell/buy, price per unit in copper, time, faction and ruleset). Only the price list and the nameless listing log are read from the file – never names or messages. The file itself is not sent.");
+                    if (!read.Complete) Line(sv ? "Filen är ofullständig – väntar på att spelet skrivit klart." : "The file is incomplete – waiting for the game to finish writing.");
+                    // 1.0.21: vad som annonseras – samma anrop, fältet "activity".
+                    Line(sv ? $"Annonser från handelschatten ur {TradePrices.FileName} (samma anrop, fältet \"activity\"): {acts.Count:N0} rader skickas – vad som annonseras: köper, säljer, byten och tjänster. Per rad bara [tid, typ (S säljer, B köper, T byte, O tjänst erbjuds, R tjänst efterfrågas), föremål, antal, pris i koppar, vad priset gäller, yrke/tjänst ur en fast lista, recept, önskat föremål, vems material, fraktion, regeluppsättning]. Aldrig namn, meddelanden eller fritext."
+                            : $"Trade chat listings from {TradePrices.FileName} (same request, field \"activity\"): {acts.Count:N0} rows will be sent – what is listed: buying, selling, trades and services. Per row only [time, kind (S selling, B buying, T trade, O service offered, R service wanted), item, quantity, price in copper, what the price is for, profession/service from a fixed list, recipe, wanted item, whose materials, faction, ruleset]. Never names, messages or free text.");
+                    var sample = TradePrices.Payload(addon, rows.Take(20).ToList(), acts.Take(20).ToList());
+                    Line(Encoding.UTF8.GetString(sample) + (rows.Count > 20 ? (sv ? $"  (+ {rows.Count - 20:N0} rader till)" : $"  (+ {rows.Count - 20:N0} more rows)") : "")
+                        + (acts.Count > 20 ? (sv ? $"  (+ {acts.Count - 20:N0} annonsrader till)" : $"  (+ {acts.Count - 20:N0} more listing rows)") : ""));
+                }
+                catch (Exception ex) when (ex is IOException or SafeFsException or ScoutException) { Line(Strings.Error(ex)); }
+            }
+        }
         return sb.ToString();
     }
 }

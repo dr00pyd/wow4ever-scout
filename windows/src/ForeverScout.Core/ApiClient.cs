@@ -51,6 +51,19 @@ public sealed class AuctionResult
     [JsonPropertyName("skipped")] public int Skipped { get; set; }
 }
 
+/// <summary>1.0.20: svar från POST /api/bidrag/handel (priser från handelschatten).</summary>
+public sealed class TradeResult
+{
+    /// <summary>Rader som sparades.</summary>
+    [JsonPropertyName("accepted")] public int Accepted { get; set; }
+    /// <summary>Rader som hoppades över (okänt föremål, orimligt pris, dubblett …).</summary>
+    [JsonPropertyName("skipped")] public int Skipped { get; set; }
+    /// <summary>1.0.21: annonsrader (<c>activity</c>) som sparades. En äldre server utelämnar fältet: 0.</summary>
+    [JsonPropertyName("activityAccepted")] public int ActivityAccepted { get; set; }
+    /// <summary>1.0.21: annonsrader som hoppades över. En äldre server utelämnar fältet: 0.</summary>
+    [JsonPropertyName("activitySkipped")] public int ActivitySkipped { get; set; }
+}
+
 public sealed class MeResult
 {
     [JsonPropertyName("name")] public string? Name { get; set; }
@@ -376,6 +389,22 @@ public sealed class ApiClient : IDisposable
         content.Headers.ContentEncoding.Add("gzip");
         r.Content = content;
         return await Send<AuctionResult>(r, ct);
+    }
+
+    /// <summary>
+    /// 1.0.20: priser från handelschatten (<see cref="TradePrices.Payload"/>): JSON med bara föremål, sälj/köp, pris,
+    /// tid, fraktion och regeluppsättning – aldrig namn, meddelanden eller själva filen. Gzip-komprimerat.
+    /// 1.0.21: samma anrop bär också annonsraderna (<see cref="TradeActivity"/>) i fältet <c>activity</c>.
+    /// </summary>
+    public async Task<TradeResult> UploadTradeAsync(byte[] json, CancellationToken ct = default)
+    {
+        if (json.LongLength > MaxUploadBytes) throw new ApiException(ErrorCodes.UploadTooLarge);
+        var r = Req(HttpMethod.Post, "/api/bidrag/handel", true);
+        var content = new ByteArrayContent(Gzip(json));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        content.Headers.ContentEncoding.Add("gzip");
+        r.Content = content;
+        return await Send<TradeResult>(r, ct);
     }
 
     public Task<MeResult> MeAsync(CancellationToken ct = default) => Send<MeResult>(Req(HttpMethod.Get, "/api/bidrag/jag", true), ct);
