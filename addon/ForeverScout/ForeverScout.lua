@@ -16,7 +16,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 
-local VERSION = "1.0.52"
+local VERSION = "1.0.54"
 local FORMAT = 1
 local MAX_SPOTS = 50          -- per NPC / object, oldest dropped
 local MAX_LOOT = 2000         -- loot entries, oldest dropped
@@ -3219,6 +3219,9 @@ local function onSlash(msg)
     showStatus()
   elseif cmd == "help" then
     for _, line in ipairs(L.help) do say(line) end
+  elseif cmd == "about" then
+    -- 1.0.53: fönstret om addonen och appen (About.lua). 1.0.54: bara det engelska ordet, som alla andra kommandon.
+    if ns.about then ns.about.show() else say(L.unknown) end
   elseif cmd == "char" then
     if arg == "on" then
       opt.char = true; opt.progressOff = nil; updateChar(); refreshQuests(); session.refreshLog(); say(L.char_on)
@@ -3383,13 +3386,15 @@ local handlers = {
         opt.rcpt = t
         say(line)
       end
+      -- 1.0.53: fönstret om addonen, en gång per karaktär och bara när appen aldrig har laddat upp (About.lua)
+      if ns.about then pcall(ns.about.intro) end
     end)
   end,
 }
 
 -- Det Waypoint.lua behöver härifrån (filen laddas efter den här; se .toc).
 ns.core = { session = session, try = try, clean = clean, num = num, str = str, now = now, after = after, say = say, T = T,
-  ago = ago, fighting = fighting, db = function() return db end }
+  ago = ago, fighting = fighting, db = function() return db end, opt = function() return opt end, version = VERSION }
 
 local frame = CreateFrame and CreateFrame("Frame") or nil
 

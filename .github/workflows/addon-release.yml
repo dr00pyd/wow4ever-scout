@@ -1,0 +1,87 @@
+name: Addon release
+
+# A tag is the only thing that starts an addon release:
+#   addon-vX.Y.Z   -> CurseForge Release
+# The tag must point at a commit where the addon already says that version (.toc files and code); the workflow
+# never writes a version itself. "Run workflow" (below) runs the same steps for a tag by hand; there the upload is
+# off unless ticked. A pushed tag uploads only when the repository variable CURSEFORGE_UPLOAD is set to true, so a
+# new setup is a dry run until someone turns it on.
+on:
+  push:
+    tags:
+      - "addon-v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (addon-vX.Y.Z)"
+        required: true
+      upload:
+        description: "Upload to CurseForge (leave off for a dry run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: addon-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Lua runtime the offline test uses
+        run: python -m pip install --disable-pip-version-check "lupa==2.8"
+
+      - name: Version from the tag, checked against the addon
+        id: plan
+        run: python addon/tools/release.py plan --tag "$TAG"
+
+      - name: Release notes from addon/CHANGELOG.md
+        run: python addon/tools/release.py notes --version "${{ steps.plan.outputs.version }}" --out "$RUNNER_TEMP/notes.md"
+
+      - name: Offline test, checks and package
+        run: python addon/tools/release.py build --version "${{ steps.plan.outputs.version }}"
+
+      - name: The zip holds what the .toc files list, at the tagged version
+        run: python addon/tools/release.py check --version "${{ steps.plan.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.plan.outputs.zip }}
+          path: addon/dist/${{ steps.plan.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 90
+
+      # Remembers the CurseForge file id of this version, so a job that is run again does not upload twice
+      # while the file is still waiting to appear in the project's public list.
+      - uses: actions/cache@v4
+        with:
+          path: .release-marker
+          key: curseforge-addon-${{ steps.plan.outputs.version }}
+
+      - name: Upload to CurseForge
+        env:
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          DO_UPLOAD: ${{ (github.event_name == 'push' && vars.CURSEFORGE_UPLOAD == 'true') || (github.event_name == 'workflow_dispatch' && inputs.upload) }}
+        run: |
+          flag="--dry-run"
+          if [ "$DO_UPLOAD" = "true" ]; then flag=""; fi
+          python addon/tools/release.py upload \
+            --version "${{ steps.plan.outputs.version }}" \
+            --channel release \
+            --notes "$RUNNER_TEMP/notes.md" \
+            --marker .release-marker/file-id.txt $flag

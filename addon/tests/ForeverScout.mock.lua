@@ -87,7 +87,8 @@ do   -- 1.0.47: Waypoint.lua har en egen ram i spelet; här får den en egen, s�
   CreateFrame = function() return { RegisterEvent = function() end, SetScript = function() end } end
   assert(loadfile(DIR .. "Waypoint.lua"))("ForeverScout", ns)
   CreateFrame = real
-end   -- 1.0.38 (samma ordning som i .toc)
+end
+assert(loadfile(DIR .. "About.lua"))("ForeverScout", ns)   -- 1.0.53   -- 1.0.38 (samma ordning som i .toc)
 local function fire(event, ...) frame.script(frame, event, ...) end
 -- 1.0.10: poster utan position från äldre versioner (inne i instanser) saknade löpnummer
 ForeverScoutDB = { seq = 7, objects = { [999001] = { n = "Old Chest" }, [999003] = { n = "Placed Chest", spots = { { m = 1429, x = 1, y = 1, t = 1, q = 3 } } } },
@@ -2086,6 +2087,60 @@ do
   SLASH_TOMTOM_WAY1 = nil
   C_Map, UiMapPoint, W.names = oldC, nil, nil
   DEFAULT_CHAT_FRAME.AddMessage = oldMsg
+end
+
+-- 1.0.53: fönstret om addonen (About.lua) – texten, appens status ur kvittot, en gång per karaktär vid inloggning
+do
+  local A = ns.about
+  local oldMsg, oldReceipt, oldOpt = DEFAULT_CHAT_FRAME.AddMessage, ForeverScoutReceipt, ForeverScoutOpt.about
+  local said = {}
+  DEFAULT_CHAT_FRAME.AddMessage = function(_, m) said[#said + 1] = m end
+  check(type(A) == "table" and type(A.show) == "function", "1.0.53: About.lua laddas")
+  ForeverScoutReceipt = nil
+  local lines, connected = A.lines()
+  local all = table.concat(lines, " ")
+  check(connected == false and all:find("Windows, Mac", 1, true) ~= nil, "1.0.53: utan kvitto sägs att appen behövs")
+  check(all:find("guide.wow4ever.se", 1, true) ~= nil and all:find("/scout", 1, true) ~= nil, "1.0.53: texten nämner sajten och bildkommandot")
+  for _, l in ipairs(lines) do check(type(l) == "string", "1.0.53: varje rad är text (en saknad översättning ger nil)") end
+  ForeverScoutReceipt = { v = 1, t = time() - 120, finds = 3, shots = 1 }
+  lines, connected = A.lines()
+  check(connected == true and not table.concat(lines, " "):find("Windows, Mac", 1, true), "1.0.53: med kvitto sägs att appen är ansluten")
+  -- inloggningen: bara utan kvitto, bara en gång, och tyst när fönstret inte går att rita
+  ForeverScoutOpt.about = nil
+  said = {}
+  check(A.intro() == false and ForeverScoutOpt.about == nil, "1.0.53: med appen ansluten visas inget vid inloggning")
+  ForeverScoutReceipt = nil
+  A.intro()
+  check(ForeverScoutOpt.about == 1 and #said == 0, "1.0.53: utan fönster skrivs inget i chatten vid inloggning")
+  check(A.intro() == false, "1.0.53: bara en gång per karaktär")
+  -- kommandot: utan fönster hamnar samma text i chatten
+  said = {}
+  SlashCmdList.FOREVERSCOUT("about")
+  check(#said >= 6 and said[#said]:find(A.URL, 1, true) ~= nil, "1.0.53: /scout about skriver texten i chatten när fönstret inte kan visas")
+  local n = #said
+  SlashCmdList.FOREVERSCOUT("om")
+  check(#said == n + 1, "1.0.54: /scout om finns inte – kommandot heter bara about (okänt kommando, en rad)")
+  -- med ett fönster som går att rita: texten sätts och inget skrivs i chatten
+  local shownText, real = nil, CreateFrame
+  local function widget()
+    local w = {}
+    return setmetatable(w, { __index = function(t, k)
+      if k == "SetText" then return function(self, s) self.value = s; if self == w and t.isText then shownText = s end end end
+      if k == "GetText" then return function(self) return self.value end end
+      if k == "CreateFontString" or k == "CreateTexture" then return function() return widget() end end
+      return function() end
+    end })
+  end
+  CreateFrame = function() return widget() end
+  UIParent = UIParent or {}
+  A.frame = nil
+  said = {}
+  check(A.show() == true and #said == 0, "1.0.53: fönstret visas och chatten lämnas i fred")
+  check(type(A.frame.text.value) == "string" and A.frame.text.value:find("guide.wow4ever.se", 1, true) ~= nil, "1.0.53: fönstret får texten")
+  check(A.frame.title.value == "Forever Scout " .. ADDON_V, "1.0.53: rubriken har versionen")
+  CreateFrame = real
+  A.frame = nil
+  DEFAULT_CHAT_FRAME.AddMessage, ForeverScoutReceipt, ForeverScoutOpt.about = oldMsg, oldReceipt, oldOpt
 end
 
 print(string.format("ForeverScout mock: %d ok, %d fel", passes, fails))

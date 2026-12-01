@@ -25,6 +25,7 @@ Mappen innehåller två TOC-filer. Forever läser `ForeverScout_Forever.toc` och
 |---|---|
 | `/scout` | Visar status: antal poster per typ och den senaste posten |
 | `/scout help` | Visar hjälpen |
+| `/scout about` | Från 1.0.53: öppnar ett litet fönster om addonen: vad den gör, hur många fynd och bilder kontot har samlat, om appen Forever Scout är ansluten, och adressen där appen hämtas (går att markera och kopiera) |
 | `/scout char on` / `off` | `off` slutar samla in för **den här** karaktären och tar bort den ur filen – även framstegen (klarade och pågående uppdrag, recept, väskor), som annars samlas in som standard. `on` slår på igen, plus det valfria tillägget med klass, ras, nivå och yrken (av som standard) |
 | `/scout lang sv` / `en` / `auto` | Väljer språk för addonens meddelanden. `auto` följer spelets språk, och eftersom det inte finns någon svensk WoW-klient blir det engelska |
 | `/scout reset` | Tömmer insamlad data. Du måste bekräfta med `/scout reset confirm` |
@@ -38,6 +39,10 @@ Mappen innehåller två TOC-filer. Forever läser `ForeverScout_Forever.toc` och
 | `/scout test` | Diagnostik: vad spelet låter addonen läsa om målet just nu, och (från 1.0.11) antal karaktärer i `chars`, antal klarade quests och yrken för den här karaktären samt vilka quest- och yrkes-API:er klienten har. Inga namn och inget id skrivs ut |
 
 Addonen skriver inget i chatten om du inte själv skriver ett kommando – utom vid inloggning och `/reload`: en rad om att den är igång och (från 1.0.26) en rad med kvittot på den senaste uppladdningen, samt (från 1.0.38) **en** rad första gången du öppnar auktionshuset: "Forever Scout läser auktionshusets priser … /scout ah off stänger av". Den skriver aldrig i andras chatt utom med `/scout tipsa`. Fel fångas och visas aldrig som felrutor.
+
+## 1.0.53: fönstret om addonen
+
+Nytt fönster (`About.lua`) för den som har fått addonen utan appen, till exempel från en addonsajt. Det säger vad addonen gör, vad kontot har samlat, att bilder tas med `/scout bild`, att fynd ger poäng på topplistan, och att appen Forever Scout (Windows, Mac, Linux) behövs för att något ska laddas upp av sig självt. Fönstret öppnas med `/scout about` (från 1.0.54 bara det engelska ordet; 1.0.53 tog också `/scout om`), och en gång per karaktär vid inloggning så länge appen aldrig har laddat upp för kontot (inget kvitto i `Receipt.lua`). Aldrig i strid. Går fönstret inte att rita skrivs samma text i chatten för kommandot, och ingenting alls vid inloggning.
 
 ## 1.0.52: auktionshuset läses inte längre
 
